@@ -1,0 +1,268 @@
+import { Fragment, useEffect, useState } from 'react'
+
+const card = 'bg-white rounded-2xl border border-[#eee5d6] shadow-sm'
+const input = 'border rounded-lg p-3 bg-white w-full'
+
+export const jobCode = job => String(job.no).padStart(4, '0')
+
+export function useStored(key) {
+  const [items, setItems] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(key)) || [] } catch { return [] }
+  })
+  useEffect(() => {
+    try { localStorage.setItem(key, JSON.stringify(items)) } catch { /* no storage */ }
+  }, [key, items])
+  return [items, setItems]
+}
+
+// Shared page: summary cards, add/edit form, records table
+function Records({ title, noun, items, setItems, fields, columns, stats, rows, filters, prepare = x => x, detail, detailLabel, inlineAdd, defaults = {} }) {
+  const [form, setForm] = useState(null)
+  const [openId, setOpenId] = useState(null)
+  const blank = Object.fromEntries(fields.map(f => [f.name, f.options && !f.empty ? f.options[0] : '']))
+  Object.assign(blank, defaults)
+
+  function save(e) {
+    e.preventDefault()
+    const item = prepare(form)
+    setItems(form.id
+      ? items.map(i => (i.id === form.id ? item : i))
+      : [...items, { ...item, id: Date.now() }])
+    setForm(null)
+  }
+
+  function remove(id) {
+    if (!window.confirm(`Delete this ${noun}?`)) return
+    setItems(items.filter(i => i.id !== id))
+    if (form?.id === id) setForm(null)
+  }
+
+  return (
+    <>
+      <div className="flex justify-between items-center mb-6">
+        <h2 className="text-2xl font-bold text-[#65101b]">{title}</h2>
+        {!inlineAdd && <button onClick={() => setForm(blank)} className="bg-[#710d18] text-white px-5 py-3 rounded-lg">+ Add {noun}</button>}
+      </div>
+
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
+        {stats.map(([label, value]) => (
+          <div key={label} className={`${card} p-5`}>
+            <p className="text-3xl font-bold text-[#710d18]">{value}</p>
+            <p className="text-sm text-slate-500">{label}</p>
+          </div>
+        ))}
+      </div>
+
+      {form && (
+        <form onSubmit={save} className={`${card} p-6 mb-6 grid grid-cols-1 md:grid-cols-2 gap-4`}>
+          {fields.filter(f => !f.show || f.show(form)).map(f => {
+            const props = {
+              className: input,
+              value: form[f.name],
+              required: !f.optional?.(form),
+              onChange: e => setForm({ ...form, [f.name]: e.target.value, ...f.fill?.(e.target.value) }),
+              readOnly: f.readOnly?.(form),
+            }
+            return (
+              <label key={f.name} className="text-sm text-slate-500">
+                {f.label}
+                {f.options ? (
+                  <select {...props}>
+                    {f.empty && <option value="">{f.empty}</option>}
+                    {f.options.map(o => <option key={o.value ?? o} value={o.value ?? o}>{o.label ?? o}</option>)}
+                  </select>
+                ) : (
+                  <input {...props} type={f.type || 'text'} min={f.type === 'number' ? f.min ?? 0.01 : undefined} step={f.type === 'number' ? f.step ?? 'any' : undefined} />
+                )}
+              </label>
+            )
+          })}
+          <div className="md:col-span-2 flex gap-3">
+            <button className="bg-[#710d18] text-white px-5 py-3 rounded-lg">Save {noun}</button>
+            <button type="button" onClick={() => setForm(null)} className="border px-5 py-3 rounded-lg">Cancel</button>
+          </div>
+        </form>
+      )}
+
+      <section className={`${card} p-6`}>
+        <div className="flex flex-wrap items-center gap-3 mb-4">
+          {filters}
+          {inlineAdd && <button onClick={() => setForm(blank)} className="bg-[#710d18] text-white text-sm px-3 py-2 rounded-lg whitespace-nowrap ml-auto">+ Add {noun}</button>}
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-[#faf7f0] text-slate-500">
+              <tr>{[...columns.map(c => c[0]), 'Actions'].map(h => <th key={h} className="p-3">{h}</th>)}</tr>
+            </thead>
+            <tbody>
+              {rows.map(item => (
+                <Fragment key={item.id}>
+                <tr className="border-t align-top">
+                  {columns.map(([h, show]) => <td key={h} className="p-3">{show(item)}</td>)}
+                  <td className="p-3">
+                    <div className="flex gap-3 font-semibold">
+                      <button onClick={() => setForm({ ...blank, ...item })} className="text-blue-700">Edit</button>
+                      <button onClick={() => remove(item.id)} className="text-red-700">Delete</button>
+                      {detail && <button onClick={() => setOpenId(openId === item.id ? null : item.id)}>{detailLabel}</button>}
+                    </div>
+                  </td>
+                </tr>
+                {openId === item.id && (
+                  <tr className="bg-[#faf7f0]"><td colSpan={columns.length + 1} className="p-4">{detail(item)}</td></tr>
+                )}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+          {rows.length === 0 && <p className="text-center text-slate-400 py-6">No records found.</p>}
+        </div>
+      </section>
+    </>
+  )
+}
+
+export function Installers({ installers, setInstallers, jobs, teams }) {
+  const [search, setSearch] = useState('')
+  const count = status => installers.filter(i => i.availability === status).length
+
+  return (
+    <Records title="Installer Management" noun="Installer" items={installers} setItems={setInstallers}
+      fields={[
+        { name: 'name', label: 'Full Name' },
+        { name: 'phone', label: 'Contact Number', type: 'tel' },
+        { name: 'email', label: 'Email Address', type: 'email' },
+        { name: 'team', label: 'Assigned Team', options: teams },
+        { name: 'employment', label: 'Employment Status', options: ['Full-time', 'Part-time', 'Contract'] },
+        { name: 'availability', label: 'Availability', options: ['Available', 'Assigned', 'Unavailable'] },
+      ]}
+      stats={[['Total Installers', installers.length], ['Available', count('Available')], ['Assigned', count('Assigned')], ['Unavailable', count('Unavailable')]]}
+      filters={<input placeholder="Search installer..." value={search} onChange={e => setSearch(e.target.value)} className="border rounded-lg p-3 flex-1 min-w-0" />}
+      rows={installers.filter(i => i.name.toLowerCase().includes(search.toLowerCase()))}
+      columns={[
+        ['Name', i => <b>{i.name}</b>],
+        ['Contact', i => <>{i.phone}<br />{i.email}</>],
+        ['Team', i => i.team],
+        ['Employment', i => i.employment],
+        ['Status', i => i.availability],
+      ]}
+      inlineAdd detailLabel="History"
+      detail={i => {
+        const done = jobs.filter(j => j.installer === i.team && j.status === 'Completed')
+        return (
+          <ul className="mt-2 text-slate-500">
+            {done.map(j => <li key={j.id}>{jobCode(j)}, {j.date}: {j.customer}, {j.service}</li>)}
+            {done.length === 0 && <li>No completed team jobs yet.</li>}
+          </ul>
+        )
+      }} />
+  )
+}
+
+const objects = ['Window', 'Door', 'Wall', 'Room', 'Ceiling', 'Other']
+const statuses = ['Pending', 'Measured', 'Verified', 'For Revision']
+const dimensions = {
+  Window: ['width', 'height', 'depth'], Door: ['width', 'height', 'depth'],
+  Wall: ['width', 'height', 'depth'], Room: ['width', 'length', 'height'],
+  Ceiling: ['width', 'length'], Floor: ['width', 'length'],
+  Other: ['width', 'height', 'length', 'depth'],
+}
+const curtainObjects = ['Window', 'Door', 'Other']
+const hasCurtain = f => curtainObjects.includes(f.objectType)
+const objectName = m => (m.objectType === 'Other' ? m.objectName || 'Other' : m.objectType)
+const sizeText = m => {
+  const parts = dimensions[m.objectType].filter(d => m[d]).map(d => `${d[0].toUpperCase()}: ${m[d]}`)
+  return parts.length ? `${parts.join(' × ')} ${m.unit}` : 'Not yet measured'
+}
+
+export function Measurements({ measurements, setMeasurements, jobs }) {
+  const [filter, setFilter] = useState({ search: '', date: '', status: '' })
+  const jobOf = id => jobs.find(j => String(j.id) === String(id))
+  // Fills in older records and keeps the customer name in sync with the job
+  const items = measurements.map(m => ({
+    objectType: 'Window', unit: 'cm', objectName: '', ...m,
+    customer: jobOf(m.jobId)?.customer || m.customer || '',
+  }))
+  const count = status => items.filter(m => m.status === status).length
+  const jobText = m => {
+    const job = jobOf(m.jobId)
+    return job ? `${job.service} (${job.date})` : m.jobId ? 'Job deleted' : 'Not linked'
+  }
+
+  const size = (name, label) => ({
+    name, label, type: 'number',
+    show: f => dimensions[f.objectType].includes(name),
+    // depth is always optional; all sizes are optional while Pending
+    optional: f => f.status === 'Pending' || name === 'depth' || (f.objectType === 'Other' && name !== 'width'),
+  })
+  const optional = () => true
+
+  const fields = [
+    { name: 'jobId', label: 'Customer (from Dashboard jobs)', empty: jobs.length ? 'Select customer' : 'Add an installation job first',
+      options: jobs.map(j => ({ value: String(j.id), label: `${jobCode(j)} ${j.customer}: ${j.service} (${j.date})` })) },
+    { name: 'property', label: 'Location (address or property)' },
+    { name: 'room', label: 'Room / Area (e.g. Living Room)' },
+    { name: 'objectType', label: 'Object Type', options: objects },
+    { name: 'objectName', label: 'Type the object or area', show: f => f.objectType === 'Other' },
+    { name: 'doorType', label: 'Door Type', options: ['Swing', 'Sliding', 'Folding', 'Other'], show: f => f.objectType === 'Door' },
+    size('width', 'Width'), size('height', 'Height'), size('length', 'Length'), size('depth', 'Depth (optional)'),
+    { name: 'unit', label: 'Unit', options: ['cm', 'm', 'mm'] },
+    { name: 'curtainType', label: 'Curtain Type', options: ['Not Applicable', 'Blackout', 'Sheer', 'Dimout', 'Decorative', 'Other'], show: hasCurtain },
+    { name: 'mounting', label: 'Mounting Type', options: ['Not Applicable', 'Inside', 'Outside', 'Wall Mount', 'Ceiling Mount'], show: hasCurtain },
+    { name: 'track', label: 'Track / Rod Type', optional, show: hasCurtain },
+    { name: 'requirements', label: 'Installation Requirements', optional },
+    { name: 'notes', label: 'Additional Notes', optional },
+    { name: 'date', label: 'Date Recorded', type: 'date' },
+    { name: 'status', label: 'Status', options: statuses },
+  ]
+
+  // Clears values from fields that are hidden for the chosen object
+  const prepare = form => ({
+    ...form,
+    customer: jobOf(form.jobId)?.customer || '',
+    ...Object.fromEntries(fields.filter(f => f.show && !f.show(form)).map(f => [f.name, ''])),
+  })
+
+  const pick = (key, label, options) => (
+    <select aria-label={label} value={filter[key]} className="border rounded-lg p-3 bg-white"
+      onChange={e => setFilter({ ...filter, [key]: e.target.value })}>
+      <option value="">{label}</option>
+      {options.map(o => <option key={o}>{o}</option>)}
+    </select>
+  )
+  const now = new Date()
+  const today = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+
+  return (
+    <Records title="Measurements" noun="Measurement" items={items} setItems={setMeasurements}
+      fields={fields} prepare={prepare} defaults={{ date: today }}
+      stats={[['Total Records', items.length], ['Pending', count('Pending')], ['Verified', count('Verified')], ['For Revision', count('For Revision')]]}
+      filters={<>
+        <input placeholder="Search" value={filter.search} className="border rounded-lg p-3 flex-1"
+          onChange={e => setFilter({ ...filter, search: e.target.value })} />
+        {pick('status', 'All statuses', statuses)}
+        <input type="date" aria-label="Filter by date" value={filter.date} className="border rounded-lg p-3"
+          onChange={e => setFilter({ ...filter, date: e.target.value })} />
+      </>}
+      rows={items.filter(m =>
+        `${jobOf(m.jobId) ? jobCode(jobOf(m.jobId)) : ''} ${m.customer} ${objectName(m)}`.toLowerCase().includes(filter.search.toLowerCase()) &&
+        (!filter.status || m.status === filter.status) &&
+        (!filter.date || m.date === filter.date))}
+      columns={[
+        ['ID', m => (jobOf(m.jobId) ? jobCode(jobOf(m.jobId)) : '—')], ['Customer', m => <b>{m.customer}</b>], ['Location', m => m.property || '—'],
+        ['Room / Area', m => m.room], ['Object', objectName], ['Dimensions', sizeText],
+        ['Installer Team', m => jobOf(m.jobId)?.installer || '—'], ['Status', m => m.status],
+        ['Notes', m => m.notes || '—'],
+      ]}
+      inlineAdd
+      detailLabel="View"
+      detail={m => (
+        <dl className="grid grid-cols-2 md:grid-cols-3 gap-3">
+          <div><dt className="text-slate-500">Customer</dt><dd className="font-semibold">{m.customer}</dd></div>
+          {fields.filter(f => f.name !== 'jobId' && m[f.name]).map(f => (
+            <div key={f.name}><dt className="text-slate-500">{f.label}</dt><dd className="font-semibold">{m[f.name]}</dd></div>
+          ))}
+          <div><dt className="text-slate-500">Installation Job</dt><dd className="font-semibold">{jobText(m)}</dd></div>
+        </dl>
+      )} />
+  )
+}

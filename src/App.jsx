@@ -1,0 +1,574 @@
+import { useEffect, useState } from 'react'
+import { Installers, Measurements, useStored, jobCode } from './Modules'
+import Auth from './Auth'
+import { supabase } from './supabase'
+
+const teams = ['Team A', 'Team B', 'Team C', 'Team D']
+const menuItems = ['Dashboard', 'Installation Jobs', 'Schedule', 'Installers', 'Measurements']
+const emptyForm = { customer: '', service: '', date: '', endDate: '', installer: '' }
+const card = 'bg-white rounded-2xl border border-[#eee5d6] shadow-sm'
+
+// Local na petsa (UTC ang toISOString, kaya mali bago mag-8 AM sa PH)
+const toDateString = d =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+const parseDate = s => new Date(s + 'T00:00:00')
+const isWeekend = s => parseDate(s).getDay() % 6 === 0
+const byDateTime = (a, b) =>
+  a.date.localeCompare(b.date) || a.endDate.localeCompare(b.endDate)
+
+const fixedHolidays = {
+  '01-01': "New Year's Day", '04-09': 'Araw ng Kagitingan', '05-01': 'Labor Day',
+  '06-12': 'Independence Day', '08-21': 'Ninoy Aquino Day', '11-01': "All Saints' Day",
+  '11-30': 'Bonifacio Day', '12-08': 'Immaculate Conception', '12-25': 'Christmas Day',
+  '12-30': 'Rizal Day', '12-31': 'Last Day of the Year',
+}
+const special2026 = {
+  '2026-02-17': 'Chinese New Year',
+  '2026-11-02': "All Souls' Day",
+  '2026-12-24': 'Christmas Eve',
+}
+
+function getHoliday(dateString) {
+  const year = Number(dateString.slice(0, 4))
+
+  // National Heroes Day: huling Lunes ng August
+  const heroes = new Date(year, 7, 31)
+  while (heroes.getDay() !== 1) heroes.setDate(heroes.getDate() - 1)
+  if (dateString === toDateString(heroes)) return 'National Heroes Day'
+
+  // Easter Sunday
+  const a = year % 19, b = Math.floor(year / 100), c = year % 100
+  const h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30
+  const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - (c % 4)) % 7
+  const m = Math.floor((a + 11 * h + 22 * l) / 451)
+  const n = h + l - 7 * m + 114
+
+  // Holy Week (weekdays lang; weekend na ang iba)
+  for (const [name, offset] of [['Maundy Thursday', -3], ['Good Friday', -2]]) {
+    const date = new Date(year, Math.floor(n / 31) - 1, (n % 31) + 1 + offset)
+    if (dateString === toDateString(date)) return name
+  }
+
+  return fixedHolidays[dateString.slice(5)] || special2026[dateString] || null
+}
+
+function loadJobs() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('drapify-jobs')) || []
+    return saved.map((job, i) => (job.no ? job : { ...job, no: i + 1 }))
+  } catch {
+    return []
+  }
+}
+
+function JobTable({ jobs, emptyText, onStatus, onEdit, onDelete }) {
+  const headers = ['ID', 'Customer', 'Service', 'Start Date', 'End Date', 'Installer']
+  if (onStatus) headers.push('Status')
+  if (onEdit) headers.push('Actions')
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm text-left">
+        <thead className="bg-[#faf7f0] text-slate-500">
+          <tr>{headers.map(h => <th key={h} className="p-3">{h}</th>)}</tr>
+        </thead>
+        <tbody>
+          {jobs.map(job => (
+            <tr key={job.id} className="border-t">
+              <td className="p-3 whitespace-nowrap">{jobCode(job)}</td>
+              <td className="p-3 font-semibold">{job.customer}</td>
+              <td className="p-3">{job.service}</td>
+              <td className="p-3">{job.date}</td>
+              <td className="p-3">{job.endDate}</td>
+              <td className="p-3">{job.installer}</td>
+              {onStatus && (
+                <td className="p-3">
+                  <select value={job.status} onChange={e => onStatus(job.id, e.target.value)}
+                    className="border rounded-lg p-2">
+                    <option>Pending</option>
+                    <option>Scheduled</option>
+                    <option>Completed</option>
+                  </select>
+                </td>
+              )}
+              {onEdit && (
+                <td className="p-3">
+                  <div className="flex gap-3">
+                    <button onClick={() => onEdit(job)} className="text-blue-700 font-semibold">Edit</button>
+                    <button onClick={() => onDelete(job)} className="text-red-700 font-semibold">Delete</button>
+                  </div>
+                </td>
+              )}
+            </tr>
+          ))}
+          {jobs.length === 0 && (
+            <tr>
+              <td colSpan={headers.length} className="p-6 text-center text-slate-400">{emptyText}</td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function App() {
+  const [activePage, setActivePage] = useState('Dashboard')
+  const [selectedStat, setSelectedStat] = useState('')
+  const [jobs, setJobs] = useState([])
+  const [jobsLoading, setJobsLoading] = useState(true)
+  const [form, setForm] = useState(emptyForm)
+  const [editingId, setEditingId] = useState(null)
+  const [searchName, setSearchName] = useState('')
+  const [pendingSearch, setPendingSearch] = useState('')
+  const [selectedDate, setSelectedDate] = useState('')
+  const [calendarMonth, setCalendarMonth] = useState(new Date())
+
+  const [session, setSession] = useState(null)
+  const [authLoading, setAuthLoading] = useState(true)
+
+  const [installers, setInstallers] = useStored('drapify-installers')
+  const [measurements, setMeasurements] = useStored('drapify-measurements')
+
+  useEffect(() => {
+    let mounted = true
+
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (mounted) {
+        setSession(session)
+        setAuthLoading(false)
+      }
+    })
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      // Pag-log out, bumalik sa Dashboard sa susunod na log in
+      if (event === 'SIGNED_OUT') {
+        setActivePage('Dashboard')
+        setSelectedStat('')
+        setForm(emptyForm)
+        setEditingId(null)
+        setJobs([])
+      }
+      setSession(session)
+      setAuthLoading(false)
+    })
+
+    return () => {
+      mounted = false
+      subscription.unsubscribe()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!session) return
+
+    async function fetchJobs() {
+      setJobsLoading(true)
+
+      const { data, error } = await supabase
+        .from('installation_jobs')
+        .select('*')
+        .order('job_no', { ascending: true })
+
+      if (error) {
+        alert('Failed to load jobs: ' + error.message)
+      } else {
+        setJobs(data.map(job => ({
+          id: job.id,
+          no: job.job_no,
+          customer: job.customer,
+          service: job.service,
+          date: job.job_date,
+          // lumang job na walang end date = isang araw lang
+          endDate: job.end_date || job.job_date,
+          installer: job.installer,
+          status: job.status,
+        })))
+      }
+
+      setJobsLoading(false)
+    }
+
+    fetchJobs()
+  }, [session])
+
+  const field = name => ({
+    required: true,
+    value: form[name],
+    onChange: e => setForm({ ...form, [name]: e.target.value }),
+    className: 'border rounded-lg p-3 bg-white',
+  })
+
+  function resetForm() {
+    setForm(emptyForm)
+    setEditingId(null)
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault()
+    if (form.endDate < form.date) return alert('End date must be on or after the start date.')
+    if ([form.date, form.endDate].some(d => isWeekend(d) || getHoliday(d)))
+      return alert('Hindi puwedeng magsimula o matapos sa weekend o holiday.')
+
+    const hasConflict = jobs.some(job =>
+      job.id !== editingId && job.installer === form.installer &&
+      form.date <= job.endDate && form.endDate >= job.date
+    )
+    if (hasConflict) return alert('This team already has a job on these dates.')
+
+    const values = {
+      customer: form.customer,
+      service: form.service,
+      job_date: form.date,
+      end_date: form.endDate,
+      installer: form.installer,
+    }
+
+    try {
+      if (editingId) {
+        // select().single() para mag-error kung walang row na na-update
+        const { error } = await supabase
+          .from('installation_jobs')
+          .update(values)
+          .eq('id', editingId)
+          .select()
+          .single()
+
+        if (error) throw error
+
+        setJobs(jobs.map(job => (job.id === editingId ? { ...job, ...form } : job)))
+      } else {
+        const { data: profile, error: profileError } = await supabase
+          .from('profiles')
+          .select('business_id')
+          .eq('id', session.user.id)
+          .single()
+
+        if (profileError) throw profileError
+
+        const nextNo = Math.max(0, ...jobs.map(job => Number(job.no) || 0)) + 1
+
+        const { data, error } = await supabase
+          .from('installation_jobs')
+          .insert({ ...values, business_id: profile.business_id, job_no: nextNo, status: 'Pending' })
+          .select()
+          .single()
+
+        if (error) throw error
+
+        setJobs([...jobs, {
+          ...form,
+          id: data.id,
+          no: data.job_no,
+          status: data.status,
+        }])
+      }
+
+      resetForm()
+    } catch (error) {
+      alert('Failed to save job: ' + error.message)
+    }
+  }
+
+  function editJob({ id, status, ...details }) {
+    setForm(details)
+    setEditingId(id)
+  }
+
+  async function deleteJob(job) {
+    if (!window.confirm(`Delete ang job ni ${job.customer}?`)) return
+
+    // select().single() para mag-error kung walang row na na-delete
+    const { error } = await supabase
+      .from('installation_jobs')
+      .delete()
+      .eq('id', job.id)
+      .select()
+      .single()
+
+    if (error) return alert('Failed to delete job: ' + error.message)
+
+    setJobs(current => current.filter(j => j.id !== job.id))
+    if (editingId === job.id) resetForm()
+  }
+
+  const updateStatus = async (id, status) => {
+    // select().single() para mag-error kung walang row na na-update
+    const { error } = await supabase
+      .from('installation_jobs')
+      .update({ status })
+      .eq('id', id)
+      .select()
+      .single()
+
+    if (error) return alert('Failed to update status: ' + error.message)
+
+    setJobs(current => current.map(job => (job.id === id ? { ...job, status } : job)))
+  }
+
+  const today = toDateString(new Date())
+  // Weekend at holiday sa gitna ng range ay hindi araw ng trabaho
+  const jobsOn = d => (isWeekend(d) || getHoliday(d) ? [] : jobs.filter(j => d >= j.date && d <= j.endDate))
+  const statFilters = {
+    'Total Jobs': () => true,
+    'Pending Jobs': j => j.status === 'Pending',
+    'Completed Jobs': j => j.status === 'Completed',
+    "Today's Schedule": j => jobsOn(today).includes(j),
+  }
+
+  const sortedJobs = [...jobs].sort(byDateTime)
+  const searchedJobs = sortedJobs.filter(j => `${jobCode(j)} ${j.customer}`.toLowerCase().includes(searchName.toLowerCase()))
+  const selectedDayJobs = selectedDate ? sortedJobs.filter(j => jobsOn(selectedDate).includes(j)) : []
+  const availableTeams = teams.filter(team => !selectedDayJobs.some(j => j.installer === team))
+
+  const year = calendarMonth.getFullYear()
+  const month = calendarMonth.getMonth()
+  const firstWeekday = new Date(year, month, 1).getDay()
+  const daysInMonth = new Date(year, month + 1, 0).getDate()
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#f8f7f4]">
+        <p className="text-[#710d18] font-semibold">Loading Drapify...</p>
+      </div>
+    )
+  }
+
+  if (!session) {
+    return <Auth />
+  }
+
+  return (
+    <div className="min-h-screen bg-[#f8f7f4] flex text-slate-800">
+      <aside className="w-56 shrink-0 bg-[#710d18] text-white p-4 flex flex-col min-h-screen">
+        <div className="flex items-center gap-3 mb-10">
+          <img src="/drapify-logo-fixed (1).png" alt="Drapify Logo"
+            className="w-16 h-16 object-contain rounded-full shrink-0" />
+          <div>
+            <h1 className="text-xl font-bold text-[#ffd45c]">Drapify</h1>
+            <p className="text-[11px] text-red-100 whitespace-nowrap">Installation Management</p>
+          </div>
+        </div>
+
+        <p className="text-xs font-bold text-[#e7bd57] uppercase tracking-widest mb-4">Main Menu</p>
+        <nav className="space-y-2">
+          {menuItems.map(item => (
+            <button key={item} onClick={() => setActivePage(item)}
+              className={`w-full text-left px-4 py-3 rounded-xl text-sm font-medium ${
+                activePage === item ? 'bg-[#f4c84b] text-[#5c1018]' : 'hover:bg-[#8a2630]'
+              }`}>
+              {item}
+            </button>
+          ))}
+          <button
+            onClick={async () => {
+              if (!window.confirm('Mag-log out sa Drapify?')) return
+              const { error } = await supabase.auth.signOut()
+              if (error) alert(error.message)
+            }}
+            className="w-full text-left px-4 py-3 rounded-xl text-sm font-medium hover:bg-[#8a2630]">
+            Log Out
+          </button>
+        </nav>
+
+        <div className="mt-auto p-4 bg-[#8a2630] rounded-xl">
+          <p className="text-xs text-red-100">Manage your installation business in one place.</p>
+        </div>
+      </aside>
+
+      <main className="flex-1 min-w-0 p-6 md:p-10">
+        {activePage === 'Dashboard' && (
+          <>
+            <header className="mb-8">
+              <h2 className="text-lg font-medium text-slate-400">Dashboard</h2>
+              <style>{`@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&display=swap');`}</style>
+              <h1 className="text-4xl md:text-5xl font-bold leading-tight mt-3 text-[#65101b]"
+                style={{ fontFamily: "'Playfair Display', Georgia, serif" }}>
+                Welcome to Drapify
+              </h1>
+              <p className="text-slate-500 mt-2">Manage your curtain installation operations.</p>
+            </header>
+
+            <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5 mb-8">
+              {Object.entries(statFilters).map(([title, filter]) => {
+                const clickable = title !== 'Total Jobs'
+                const Card = clickable ? 'button' : 'div'
+                return (
+                  <Card key={title}
+                    onClick={clickable ? () => { setSelectedStat(title); setPendingSearch('') } : undefined}
+                    className={`text-left p-6 ${card} ${clickable ? 'transition hover:shadow-md hover:-translate-y-1' : ''} ${
+                      selectedStat === title ? 'ring-2 ring-[#710d18]' : ''
+                    }`}>
+                    <p className="text-sm text-slate-500">{title}</p>
+                    <h3 className="text-3xl font-bold mt-3 text-[#710d18]">{jobs.filter(filter).length}</h3>
+                    {clickable && <p className="text-xs text-slate-400 mt-3">Click to view details →</p>}
+                  </Card>
+                )
+              })}
+            </section>
+
+            {selectedStat && (
+              <section className={`${card} p-6`}>
+                <div className="flex justify-between items-center mb-5">
+                  <h3 className="text-xl font-bold text-[#65101b]">{selectedStat}</h3>
+                  <button onClick={() => setSelectedStat('')} className="text-sm text-red-700 font-semibold">Close</button>
+                </div>
+                {selectedStat === 'Pending Jobs' && (
+                  <input aria-label="Search pending jobs by customer name" placeholder="Search customer name..."
+                    value={pendingSearch} onChange={e => setPendingSearch(e.target.value)}
+                    className="border rounded-lg p-3 w-full mb-4" />
+                )}
+                <JobTable
+                  jobs={sortedJobs.filter(statFilters[selectedStat]).filter(j =>
+                    selectedStat !== 'Pending Jobs' ||
+                    `${jobCode(j)} ${j.customer}`.toLowerCase().includes(pendingSearch.trim().toLowerCase())
+                  )}
+                  emptyText={selectedStat === 'Pending Jobs' && pendingSearch.trim()
+                    ? 'No matching customer.'
+                    : 'No jobs found in this category.'} />
+              </section>
+            )}
+          </>
+        )}
+
+        {activePage === 'Installation Jobs' && (
+          <>
+            <section className={`${card} p-6 mb-8`}>
+              <h3 className="text-lg font-bold text-[#65101b] mb-5">
+                {editingId ? 'Edit Installation Job' : 'Add New Installation Job'}
+              </h3>
+              <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <input placeholder="Customer Name" {...field('customer')} />
+                <input placeholder="Service (e.g. Living Room Curtains)" {...field('service')} />
+                <label className="text-sm text-slate-500">
+                  Start date
+                  <input type="date" {...field('date')} className="border rounded-lg p-3 bg-white w-full" />
+                </label>
+                <label className="text-sm text-slate-500">
+                  End date
+                  <input type="date" min={form.date} {...field('endDate')} className="border rounded-lg p-3 bg-white w-full" />
+                </label>
+                <select aria-label="Team" {...field('installer')}>
+                  <option value="">Select Team</option>
+                  {teams.map(team => {
+                    const names = installers.filter(i => i.team === team && i.availability !== 'Unavailable').map(i => i.name)
+                    return <option key={team} value={team}>{names.length ? `${team} (${names.join(', ')})` : team}</option>
+                  })}
+                </select>
+                <div className="md:col-span-2 flex gap-3">
+                  <button type="submit" className="bg-[#710d18] text-white px-5 py-3 rounded-lg">
+                    {editingId ? 'Save Changes' : 'Add Job'}
+                  </button>
+                  {editingId && (
+                    <button type="button" onClick={resetForm} className="border px-5 py-3 rounded-lg">Cancel</button>
+                  )}
+                </div>
+              </form>
+            </section>
+
+            <section className={`${card} overflow-hidden`}>
+              <div className="p-6">
+                <h3 className="text-lg font-bold text-[#65101b]">Installation Job Records</h3>
+                <p className="text-sm text-slate-400 mt-1">View and manage your customer installations.</p>
+                <input placeholder="Search customer name..." value={searchName}
+                  onChange={e => setSearchName(e.target.value)} className="border rounded-lg p-3 w-full mt-4" />
+              </div>
+              <JobTable jobs={searchedJobs} onStatus={updateStatus} onEdit={editJob} onDelete={deleteJob}
+                emptyText={jobs.length ? 'No matching customer.' : 'No installation jobs yet.'} />
+            </section>
+          </>
+        )}
+
+        {activePage === 'Schedule' && (
+          <section className={`${card} p-6`}>
+            <div className="flex justify-between items-center mb-6">
+              <div>
+                <h3 className="text-xl font-bold text-[#65101b]">Installation Schedule</h3>
+                <p className="text-sm text-slate-400">View appointments and team availability</p>
+              </div>
+              <div className="flex gap-2">
+                <button onClick={() => setCalendarMonth(new Date(year, month - 1, 1))} className="border rounded-lg px-3 py-2">Previous</button>
+                <button onClick={() => setCalendarMonth(new Date(year, month + 1, 1))} className="border rounded-lg px-3 py-2">Next</button>
+              </div>
+            </div>
+
+            <h4 className="text-lg font-bold text-[#710d18] mb-4">
+              {calendarMonth.toLocaleString('en-US', { month: 'long', year: 'numeric' })}
+            </h4>
+
+            <div className="grid grid-cols-7 gap-2">
+              {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(day => (
+                <div key={day} className="text-center text-sm font-bold text-slate-500">{day}</div>
+              ))}
+              {Array.from({ length: firstWeekday }, (_, i) => <div key={`empty-${i}`} />)}
+              {Array.from({ length: daysInMonth }, (_, i) => {
+                const date = toDateString(new Date(year, month, i + 1))
+                const dayJobs = jobsOn(date)
+                const holiday = getHoliday(date)
+                const unavailable = isWeekend(date) || holiday ||
+                  teams.every(team => dayJobs.some(j => j.installer === team))
+
+                return (
+                  <button key={date} onClick={() => setSelectedDate(date)} title={holiday || undefined}
+                    className={`min-h-16 rounded-lg border p-2 text-sm font-semibold ${
+                      selectedDate === date ? 'border-[#710d18] ring-2 ring-[#710d18]' : 'border-slate-200'
+                    } ${unavailable ? 'bg-yellow-100 text-yellow-800' : 'bg-slate-50 text-slate-700'}`}>
+                    {i + 1}
+                    {holiday && <span className="block text-[10px] font-normal">Holiday</span>}
+                    {dayJobs.length > 0 && <span className="block text-xs font-normal">{dayJobs.length} job(s)</span>}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="flex gap-4 mt-4 text-xs text-slate-500">
+              <span>🟨 Unavailable / Weekend</span>
+              <span>⬜ Available</span>
+            </div>
+
+            {selectedDate && (
+              <div className="mt-8 border-t pt-6">
+                <h4 className="font-bold text-[#65101b] text-lg">{parseDate(selectedDate).toDateString()}</h4>
+
+                {isWeekend(selectedDate) || getHoliday(selectedDate) ? (
+                  <p className="text-yellow-700 text-sm mt-4">No available teams. This date is a holiday or weekend.</p>
+                ) : (
+                  <>
+                    <h5 className="font-semibold mt-4 mb-2">Available Teams</h5>
+                    <div className="flex flex-wrap gap-2">
+                      {availableTeams.map(team => (
+                        <span key={team} className="bg-green-100 text-green-700 px-3 py-2 rounded-lg text-sm">{team}</span>
+                      ))}
+                      {availableTeams.length === 0 && <p className="text-red-600 text-sm">No available teams.</p>}
+                    </div>
+                  </>
+                )}
+
+                <h5 className="font-semibold mt-6 mb-2">Appointments</h5>
+                {selectedDayJobs.map(job => (
+                  <div key={job.id} className="border rounded-lg p-3 mb-2 text-sm">
+                    <p className="font-semibold">{jobCode(job)} · {job.customer}</p>
+                    <p className="text-slate-500">{job.service}</p>
+                    <p>{job.date} to {job.endDate} · {job.installer}</p>
+                  </div>
+                ))}
+                {selectedDayJobs.length === 0 && <p className="text-slate-400 text-sm">No appointments on this date.</p>}
+              </div>
+            )}
+          </section>
+        )}
+
+        {activePage === 'Installers' && (
+          <Installers installers={installers} setInstallers={setInstallers} jobs={jobs} teams={teams} />
+        )}
+        {activePage === 'Measurements' && (
+          <Measurements measurements={measurements} setMeasurements={setMeasurements} jobs={jobs} />
+        )}
+      </main>
+    </div>
+  )
+}
+
+export default App
