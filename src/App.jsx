@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
-import { Installers, Measurements, useStored, jobCode } from './Modules'
+import { Installers, Measurements, useCloudList, jobCode } from './Modules'
 import Auth from './Auth'
 import { supabase } from './supabase'
 
 const teams = ['Team A', 'Team B', 'Team C', 'Team D']
-const menuItems = ['Dashboard', 'Installation Jobs', 'Schedule', 'Installers', 'Measurements']
-const emptyForm = { customer: '', service: '', date: '', endDate: '', installer: '' }
+const menuItems = ['Dashboard', 'Installation Jobs', 'Schedule', 'Installers', 'Measurements', 'Account']
+const emptyForm = { customer: '', room: '', date: '', endDate: '', installer: '' }
 const card = 'bg-white rounded-2xl border border-[#eee5d6] shadow-sm'
 
 // Local na petsa (UTC ang toISOString, kaya mali bago mag-8 AM sa PH)
@@ -61,8 +61,21 @@ function loadJobs() {
   }
 }
 
+const toJob = job => ({
+  id: job.id,
+  no: job.job_no,
+  customer: job.customer,
+  room: job.room || '',
+  date: job.job_date,
+  // lumang job na walang end date = isang araw lang
+  endDate: job.end_date || job.job_date,
+  installer: job.installer,
+  status: job.status,
+  deletedAt: job.deleted_at,
+})
+
 function JobTable({ jobs, emptyText, onStatus, onEdit, onDelete }) {
-  const headers = ['ID', 'Customer', 'Service', 'Start Date', 'End Date', 'Installer']
+  const headers = ['ID', 'Customer', 'Room / Area', 'Start Date', 'End Date', 'Installer']
   if (onStatus) headers.push('Status')
   if (onEdit) headers.push('Actions')
 
@@ -77,7 +90,7 @@ function JobTable({ jobs, emptyText, onStatus, onEdit, onDelete }) {
             <tr key={job.id} className="border-t">
               <td className="p-3 whitespace-nowrap">{jobCode(job)}</td>
               <td className="p-3 font-semibold">{job.customer}</td>
-              <td className="p-3">{job.service}</td>
+              <td className="p-3">{job.room || '—'}</td>
               <td className="p-3">{job.date}</td>
               <td className="p-3">{job.endDate}</td>
               <td className="p-3">{job.installer}</td>
@@ -117,6 +130,9 @@ function App() {
   const [selectedStat, setSelectedStat] = useState('')
   const [jobs, setJobs] = useState([])
   const [jobsLoading, setJobsLoading] = useState(true)
+  const [deletedJobs, setDeletedJobs] = useState([])
+  const [showDeleted, setShowDeleted] = useState(false)
+  const [onlineUsers, setOnlineUsers] = useState([])
   const [form, setForm] = useState(emptyForm)
   const [editingId, setEditingId] = useState(null)
   const [searchName, setSearchName] = useState('')
@@ -127,8 +143,8 @@ function App() {
   const [session, setSession] = useState(null)
   const [authLoading, setAuthLoading] = useState(true)
 
-  const [installers, setInstallers] = useStored('drapify-installers')
-  const [measurements, setMeasurements] = useStored('drapify-measurements')
+  const [installers, installerStore] = useCloudList('installers', session)
+  const [measurements, measurementStore] = useCloudList('measurements', session)
 
   useEffect(() => {
     let mounted = true
@@ -150,6 +166,7 @@ function App() {
         setForm(emptyForm)
         setEditingId(null)
         setJobs([])
+        setDeletedJobs([])
       }
       setSession(session)
       setAuthLoading(false)
@@ -175,17 +192,9 @@ function App() {
       if (error) {
         alert('Failed to load jobs: ' + error.message)
       } else {
-        setJobs(data.map(job => ({
-          id: job.id,
-          no: job.job_no,
-          customer: job.customer,
-          service: job.service,
-          date: job.job_date,
-          // lumang job na walang end date = isang araw lang
-          endDate: job.end_date || job.job_date,
-          installer: job.installer,
-          status: job.status,
-        })))
+        const all = data.map(toJob)
+        setJobs(all.filter(j => !j.deletedAt))
+        setDeletedJobs(all.filter(j => j.deletedAt))
       }
 
       setJobsLoading(false)
@@ -193,6 +202,81 @@ function App() {
 
     fetchJobs()
   }, [session])
+
+  // Live updates for jobs made by other users
+  useEffect(() => {
+    if (!session) return
+
+    const channel = supabase
+      .channel('live-installation-jobs')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'installation_jobs' }, payload => {
+        if (payload.eventType === 'DELETE') {
+          setJobs(current => current.filter(j => j.id !== payload.old.id))
+          setDeletedJobs(current => current.filter(j => j.id !== payload.old.id))
+          return
+        }
+
+        const job = toJob(payload.new)
+        const without = list => list.filter(j => j.id !== job.id)
+        const upsert = list => (list.some(j => j.id === job.id)
+          ? list.map(j => (j.id === job.id ? job : j))
+          : [...list, job])
+
+        if (job.deletedAt) {
+          setJobs(without)
+          setDeletedJobs(upsert)
+        } else {
+          setDeletedJobs(without)
+          setJobs(upsert)
+        }
+      })
+      .subscribe()
+
+    return () => { supabase.removeChannel(channel) }
+  }, [session?.user?.id])
+
+  // Who is online now: Supabase Presence, shared per business
+  useEffect(() => {
+    if (!session) return
+
+    let channel
+    let cancelled = false
+
+    async function trackPresence() {
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('business_id')
+        .eq('id', session.user.id)
+        .single()
+
+      if (cancelled || !profile) return
+
+      channel = supabase.channel(`presence-${profile.business_id}`, {
+        config: { presence: { key: session.user.id } },
+      })
+
+      channel
+        .on('presence', { event: 'sync' }, () => {
+          setOnlineUsers(Object.values(channel.presenceState()).map(list => list[0]))
+        })
+        .subscribe(async status => {
+          if (status === 'SUBSCRIBED') {
+            await channel.track({
+              email: session.user.email,
+              name: session.user.user_metadata?.full_name || '',
+            })
+          }
+        })
+    }
+
+    trackPresence()
+
+    return () => {
+      cancelled = true
+      if (channel) supabase.removeChannel(channel)
+      setOnlineUsers([])
+    }
+  }, [session?.user?.id])
 
   const field = name => ({
     required: true,
@@ -210,7 +294,7 @@ function App() {
     e.preventDefault()
     if (form.endDate < form.date) return alert('End date must be on or after the start date.')
     if ([form.date, form.endDate].some(d => isWeekend(d) || getHoliday(d)))
-      return alert('Hindi puwedeng magsimula o matapos sa weekend o holiday.')
+      return alert("Jobs can't start or end on a weekend or holiday.")
 
     const hasConflict = jobs.some(job =>
       job.id !== editingId && job.installer === form.installer &&
@@ -220,7 +304,7 @@ function App() {
 
     const values = {
       customer: form.customer,
-      service: form.service,
+      room: form.room,
       job_date: form.date,
       end_date: form.endDate,
       installer: form.installer,
@@ -248,11 +332,12 @@ function App() {
 
         if (profileError) throw profileError
 
-        const nextNo = Math.max(0, ...jobs.map(job => Number(job.no) || 0)) + 1
+        const nextNo = // Deleted jobs keep their number, so it is never reused
+        Math.max(0, ...jobs.concat(deletedJobs).map(job => Number(job.no) || 0)) + 1
 
         const { data, error } = await supabase
           .from('installation_jobs')
-          .insert({ ...values, business_id: profile.business_id, job_no: nextNo, status: 'Pending' })
+          .insert({ ...values, service: '', business_id: profile.business_id, job_no: nextNo, status: 'Pending' })
           .select()
           .single()
 
@@ -272,18 +357,19 @@ function App() {
     }
   }
 
-  function editJob({ id, status, ...details }) {
+  function editJob({ id, status, no, deletedAt, ...details }) {
     setForm(details)
     setEditingId(id)
   }
 
+  // Soft delete: the job moves to the history and keeps its ID
   async function deleteJob(job) {
-    if (!window.confirm(`Delete ang job ni ${job.customer}?`)) return
+    if (!window.confirm(`Delete the job for ${job.customer}? It will stay in the deleted history.`)) return
 
-    // select().single() para mag-error kung walang row na na-delete
+    const deletedAt = new Date().toISOString()
     const { error } = await supabase
       .from('installation_jobs')
-      .delete()
+      .update({ deleted_at: deletedAt })
       .eq('id', job.id)
       .select()
       .single()
@@ -291,7 +377,25 @@ function App() {
     if (error) return alert('Failed to delete job: ' + error.message)
 
     setJobs(current => current.filter(j => j.id !== job.id))
+    setDeletedJobs(current => [...current, { ...job, deletedAt }])
     if (editingId === job.id) resetForm()
+  }
+
+  async function restoreJob(job) {
+    const conflict = jobs.some(j => j.installer === job.installer && job.date <= j.endDate && job.endDate >= j.date)
+    if (conflict) return alert('Cannot restore: this team already has a job on these dates.')
+
+    const { error } = await supabase
+      .from('installation_jobs')
+      .update({ deleted_at: null })
+      .eq('id', job.id)
+      .select()
+      .single()
+
+    if (error) return alert('Failed to restore job: ' + error.message)
+
+    setDeletedJobs(current => current.filter(j => j.id !== job.id))
+    setJobs(current => [...current, { ...job, deletedAt: null }])
   }
 
   const updateStatus = async (id, status) => {
@@ -340,6 +444,9 @@ function App() {
     return <Auth />
   }
 
+  const email = session.user.email
+  const displayName = session.user.user_metadata?.full_name || email
+
   return (
     <div className="min-h-screen bg-[#f8f7f4] flex text-slate-800">
       <aside className="w-56 shrink-0 bg-[#710d18] text-white p-4 flex flex-col min-h-screen">
@@ -364,7 +471,7 @@ function App() {
           ))}
           <button
             onClick={async () => {
-              if (!window.confirm('Mag-log out sa Drapify?')) return
+              if (!window.confirm('Log out of Drapify?')) return
               const { error } = await supabase.auth.signOut()
               if (error) alert(error.message)
             }}
@@ -441,7 +548,7 @@ function App() {
               </h3>
               <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <input placeholder="Customer Name" {...field('customer')} />
-                <input placeholder="Service (e.g. Living Room Curtains)" {...field('service')} />
+                <input placeholder="Room/Area " {...field('room')} />
                 <label className="text-sm text-slate-500">
                   Start date
                   <input type="date" {...field('date')} className="border rounded-lg p-3 bg-white w-full" />
@@ -452,10 +559,7 @@ function App() {
                 </label>
                 <select aria-label="Team" {...field('installer')}>
                   <option value="">Select Team</option>
-                  {teams.map(team => {
-                    const names = installers.filter(i => i.team === team && i.availability !== 'Unavailable').map(i => i.name)
-                    return <option key={team} value={team}>{names.length ? `${team} (${names.join(', ')})` : team}</option>
-                  })}
+                  {teams.map(team => <option key={team}>{team}</option>)}
                 </select>
                 <div className="md:col-span-2 flex gap-3">
                   <button type="submit" className="bg-[#710d18] text-white px-5 py-3 rounded-lg">
@@ -477,6 +581,39 @@ function App() {
               </div>
               <JobTable jobs={searchedJobs} onStatus={updateStatus} onEdit={editJob} onDelete={deleteJob}
                 emptyText={jobs.length ? 'No matching customer.' : 'No installation jobs yet.'} />
+            </section>
+
+            <section className={`${card} p-6 mt-8`}>
+              <button onClick={() => setShowDeleted(!showDeleted)} className="text-sm font-semibold text-[#710d18]">
+                {showDeleted ? 'Hide' : 'Show'} deleted jobs ({deletedJobs.length})
+              </button>
+              {showDeleted && (
+                <div className="overflow-x-auto mt-4">
+                  <table className="w-full text-sm text-left">
+                    <thead className="bg-[#faf7f0] text-slate-500">
+                      <tr>{['ID', 'Customer', 'Room / Area', 'Dates', 'Team', 'Deleted on', 'Actions'].map(h => <th key={h} className="p-3">{h}</th>)}</tr>
+                    </thead>
+                    <tbody>
+                      {deletedJobs.map(job => (
+                        <tr key={job.id} className="border-t">
+                          <td className="p-3">{jobCode(job)}</td>
+                          <td className="p-3 font-semibold">{job.customer}</td>
+                          <td className="p-3">{job.room || '—'}</td>
+                          <td className="p-3">{job.date} to {job.endDate}</td>
+                          <td className="p-3">{job.installer}</td>
+                          <td className="p-3">{new Date(job.deletedAt).toLocaleDateString()}</td>
+                          <td className="p-3">
+                            <button onClick={() => restoreJob(job)} className="text-blue-700 font-semibold">Restore</button>
+                          </td>
+                        </tr>
+                      ))}
+                      {deletedJobs.length === 0 && (
+                        <tr><td colSpan={7} className="p-6 text-center text-slate-400">No deleted jobs.</td></tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </section>
           </>
         )}
@@ -550,7 +687,7 @@ function App() {
                 {selectedDayJobs.map(job => (
                   <div key={job.id} className="border rounded-lg p-3 mb-2 text-sm">
                     <p className="font-semibold">{jobCode(job)} · {job.customer}</p>
-                    <p className="text-slate-500">{job.service}</p>
+                    <p className="text-slate-500">{job.room}</p>
                     <p>{job.date} to {job.endDate} · {job.installer}</p>
                   </div>
                 ))}
@@ -560,11 +697,49 @@ function App() {
           </section>
         )}
 
+        {activePage === 'Account' && (
+          <>
+            <h2 className="text-2xl font-bold text-[#65101b] mb-6">Account</h2>
+
+            <section className={`${card} p-6 mb-6`}>
+              <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-4">Signed in as</h3>
+              <div className="flex items-center gap-4">
+                <div className="w-14 h-14 rounded-full bg-[#710d18] text-[#ffd45c] flex items-center justify-center text-xl font-bold">
+                  {displayName[0].toUpperCase()}
+                </div>
+                <div className="min-w-0">
+                  <p className="font-semibold text-lg">{displayName}</p>
+                  <p className="text-sm text-slate-500 break-all">{email}</p>
+                </div>
+              </div>
+            </section>
+
+            <section className={`${card} p-6`}>
+              <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-4">
+                Online now ({onlineUsers.length})
+              </h3>
+              <ul className="space-y-3">
+                {onlineUsers.map(u => (
+                  <li key={u.email} className="flex items-center gap-3">
+                    <span className="w-2.5 h-2.5 rounded-full bg-green-500 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="font-semibold">
+                        {u.name || u.email}{u.email === email && <span className="text-slate-400 font-normal"> (you)</span>}
+                      </p>
+                      {u.name && <p className="text-sm text-slate-500 break-all">{u.email}</p>}
+                    </div>
+                  </li>
+                ))}
+                {onlineUsers.length === 0 && <li className="text-slate-400 text-sm">Loading...</li>}
+              </ul>
+            </section>
+          </>
+        )}
         {activePage === 'Installers' && (
-          <Installers installers={installers} setInstallers={setInstallers} jobs={jobs} teams={teams} />
+          <Installers installers={installers} store={installerStore} jobs={jobs} teams={teams} />
         )}
         {activePage === 'Measurements' && (
-          <Measurements measurements={measurements} setMeasurements={setMeasurements} jobs={jobs} />
+          <Measurements measurements={measurements} store={measurementStore} jobs={jobs} />
         )}
       </main>
     </div>
