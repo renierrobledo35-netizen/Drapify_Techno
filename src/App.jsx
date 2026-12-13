@@ -70,7 +70,8 @@ const toJob = job => ({
   // lumang job na walang end date = isang araw lang
   endDate: job.end_date || job.job_date,
   installer: job.installer,
-  status: job.status,
+  // 'Scheduled' no longer exists: the date does that automatically
+  status: job.status === 'Scheduled' ? 'Pending' : job.status,
   deletedAt: job.deleted_at,
 })
 
@@ -99,7 +100,6 @@ function JobTable({ jobs, emptyText, onStatus, onEdit, onDelete }) {
                   <select value={job.status} onChange={e => onStatus(job.id, e.target.value)}
                     className="border rounded-lg p-2">
                     <option>Pending</option>
-                    <option>Scheduled</option>
                     <option>Completed</option>
                   </select>
                 </td>
@@ -663,7 +663,7 @@ function App() {
               </h3>
               <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <input placeholder="Customer Name" {...field('customer')} />
-                <input placeholder="Room / Area (e.g. Living Room)" {...field('room')} />
+                <input placeholder="Room/Area" {...field('room')} />
                 <label className="text-sm text-slate-500">
                   Start date
                   <input type="date" {...field('date')} className="border rounded-lg p-3 bg-white w-full" />
@@ -706,7 +706,7 @@ function App() {
                 <div className="overflow-x-auto mt-4">
                   <table className="w-full text-sm text-left">
                     <thead className="bg-[#faf7f0] text-slate-500">
-                      <tr>{['ID', 'Customer', 'Room / Area', 'Dates', 'Team', 'Deleted on', 'Actions'].map(h => <th key={h} className="p-3">{h}</th>)}</tr>
+                      <tr>{['ID', 'Customer', 'Room/Area', 'Dates', 'Team', 'Deleted on', 'Actions'].map(h => <th key={h} className="p-3">{h}</th>)}</tr>
                     </thead>
                     <tbody>
                       {deletedJobs.map(job => (
