@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Installers, Measurements, useCloudList, jobCode } from './Modules'
-import Auth from './Auth'
+import Auth, { ResetPassword } from './Auth'
 import { supabase } from './supabase'
 
 const teams = ['Team A', 'Team B', 'Team C', 'Team D']
@@ -133,6 +133,14 @@ function App() {
   const [deletedJobs, setDeletedJobs] = useState([])
   const [showDeleted, setShowDeleted] = useState(false)
   const [onlineUsers, setOnlineUsers] = useState([])
+  const [team, setTeam] = useState([])
+  const [approved, setApproved] = useState([])
+  const [newApproved, setNewApproved] = useState('')
+  const [company, setCompany] = useState('')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [deleteStep, setDeleteStep] = useState(0)
+  const [deleteEmail, setDeleteEmail] = useState('')
+  const [deletePassword, setDeletePassword] = useState('')
   const [form, setForm] = useState(emptyForm)
   const [editingId, setEditingId] = useState(null)
   const [searchName, setSearchName] = useState('')
@@ -142,6 +150,7 @@ function App() {
 
   const [session, setSession] = useState(null)
   const [authLoading, setAuthLoading] = useState(true)
+  const [recovering, setRecovering] = useState(false)
 
   const [installers, installerStore] = useCloudList('installers', session)
   const [measurements, measurementStore] = useCloudList('measurements', session)
@@ -159,6 +168,9 @@ function App() {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
+      // The person opened the reset link from the email
+      if (event === 'PASSWORD_RECOVERY') setRecovering(true)
+
       // Pag-log out, bumalik sa Dashboard sa susunod na log in
       if (event === 'SIGNED_OUT') {
         setActivePage('Dashboard')
@@ -167,6 +179,9 @@ function App() {
         setEditingId(null)
         setJobs([])
         setDeletedJobs([])
+        setTeam([])
+        setApproved([])
+        setCompany('')
       }
       setSession(session)
       setAuthLoading(false)
@@ -202,6 +217,40 @@ function App() {
 
     fetchJobs()
   }, [session])
+
+  // Company name for the sidebar
+  useEffect(() => {
+    if (!session) return
+
+    supabase
+      .from('businesses')
+      .select('business_name')
+      .maybeSingle()
+      .then(({ data }) => setCompany(data?.business_name || ''))
+  }, [session?.user?.id])
+
+  // Accounts and approved emails of this company (loaded when the Account page opens)
+  useEffect(() => {
+    if (!session || activePage !== 'Account') return
+
+    supabase
+      .from('profiles')
+      .select('id, full_name, email, role')
+      .order('full_name', { ascending: true })
+      .then(({ data, error }) => {
+        if (error) return alert('Failed to load accounts: ' + error.message)
+        setTeam(data)
+      })
+
+    supabase
+      .from('approved_emails')
+      .select('email')
+      .order('created_at', { ascending: true })
+      .then(({ data, error }) => {
+        if (error) return alert('Failed to load approved emails: ' + error.message)
+        setApproved(data)
+      })
+  }, [session?.user?.id, activePage])
 
   // Live updates for jobs made by other users
   useEffect(() => {
@@ -412,6 +461,66 @@ function App() {
     setJobs(current => current.map(job => (job.id === id ? { ...job, status } : job)))
   }
 
+  async function addApproved(e) {
+    e.preventDefault()
+    const mail = newApproved.trim().toLowerCase()
+
+    const { error } = await supabase.from('approved_emails').insert({ email: mail })
+    if (error) return alert('Could not add the email: ' + error.message)
+
+    setApproved(current => [...current, { email: mail }])
+    setNewApproved('')
+  }
+
+  async function removeApproved(mail) {
+    if (!window.confirm(`Remove ${mail} from the approved list?`)) return
+
+    const { error } = await supabase.from('approved_emails').delete().eq('email', mail).select().single()
+    if (error) return alert('Could not remove the email: ' + error.message)
+
+    setApproved(current => current.filter(a => a.email !== mail))
+  }
+
+  function closeDelete() {
+    setDeleteStep(0)
+    setDeleteEmail('')
+    setDeletePassword('')
+  }
+
+  // Step 1: the account password
+  async function verifyPassword(e) {
+    e.preventDefault()
+    if (!isOwner) return alert('Only the company owner can delete the company.')
+
+    const { error } = await supabase.auth.signInWithPassword({ email, password: deletePassword })
+    if (error) return alert('Wrong password.')
+
+    setDeletePassword('')
+    setDeleteStep(2)
+  }
+
+  // Step 2: the email typed again
+  function verifyEmail(e) {
+    e.preventDefault()
+
+    if (deleteEmail.trim().toLowerCase() !== email.toLowerCase()) {
+      return alert('The email does not match your account email.')
+    }
+
+    setDeleteStep(3)
+  }
+
+  // Step 3: "Are you sure?" The database function checks the owner role again.
+  async function deleteCompany() {
+    if (!isOwner) return alert('Only the company owner can delete the company.')
+
+    const { error } = await supabase.rpc('delete_my_company')
+    if (error) return alert('Could not delete the company: ' + error.message)
+
+    await supabase.auth.signOut({ scope: 'local' })
+    window.location.reload()
+  }
+
   const today = toDateString(new Date())
   // Weekend at holiday sa gitna ng range ay hindi araw ng trabaho
   const jobsOn = d => (isWeekend(d) || getHoliday(d) ? [] : jobs.filter(j => d >= j.date && d <= j.endDate))
@@ -440,12 +549,17 @@ function App() {
     )
   }
 
+  if (recovering) {
+    return <ResetPassword onDone={() => setRecovering(false)} />
+  }
+
   if (!session) {
     return <Auth />
   }
 
   const email = session.user.email
   const displayName = session.user.user_metadata?.full_name || email
+  const isOwner = team.find(p => p.id === session.user.id)?.role === 'owner'
 
   return (
     <div className="min-h-screen bg-[#f8f7f4] flex text-slate-800">
@@ -456,6 +570,7 @@ function App() {
           <div>
             <h1 className="text-xl font-bold text-[#ffd45c]">Drapify</h1>
             <p className="text-[11px] text-red-100 whitespace-nowrap">Installation Management</p>
+            {company && <p className="text-xs font-semibold text-[#ffd45c] mt-1 break-words">{company}</p>}
           </div>
         </div>
 
@@ -548,7 +663,7 @@ function App() {
               </h3>
               <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <input placeholder="Customer Name" {...field('customer')} />
-                <input placeholder="Room/Area " {...field('room')} />
+                <input placeholder="Room / Area (e.g. Living Room)" {...field('room')} />
                 <label className="text-sm text-slate-500">
                   Start date
                   <input type="date" {...field('date')} className="border rounded-lg p-3 bg-white w-full" />
@@ -699,7 +814,29 @@ function App() {
 
         {activePage === 'Account' && (
           <>
-            <h2 className="text-2xl font-bold text-[#65101b] mb-6">Account</h2>
+            <div className="flex items-center justify-between mb-6">
+              <h2 className="text-2xl font-bold text-[#65101b]">Account</h2>
+
+              {isOwner && (
+                <div className="relative">
+                  <button onClick={() => setMenuOpen(!menuOpen)} aria-label="More options"
+                    className="rounded-lg px-3 py-1 text-2xl leading-none text-slate-500 hover:bg-slate-200">
+                    ⋯
+                  </button>
+                  {menuOpen && (
+                    <>
+                      <div className="fixed inset-0" onClick={() => setMenuOpen(false)} />
+                      <div className="absolute right-0 z-10 mt-2 w-48 overflow-hidden rounded-lg border bg-white shadow-lg">
+                        <button onClick={() => { setMenuOpen(false); setDeleteStep(1) }}
+                          className="w-full px-4 py-3 text-left font-semibold text-red-700 hover:bg-red-50">
+                          Delete company
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
 
             <section className={`${card} p-6 mb-6`}>
               <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-4">Signed in as</h3>
@@ -716,23 +853,114 @@ function App() {
 
             <section className={`${card} p-6`}>
               <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-4">
-                Online now ({onlineUsers.length})
+                Accounts ({team.length}) · {onlineUsers.length} online
               </h3>
               <ul className="space-y-3">
-                {onlineUsers.map(u => (
-                  <li key={u.email} className="flex items-center gap-3">
-                    <span className="w-2.5 h-2.5 rounded-full bg-green-500 shrink-0" />
-                    <div className="min-w-0">
-                      <p className="font-semibold">
-                        {u.name || u.email}{u.email === email && <span className="text-slate-400 font-normal"> (you)</span>}
-                      </p>
-                      {u.name && <p className="text-sm text-slate-500 break-all">{u.email}</p>}
-                    </div>
-                  </li>
-                ))}
-                {onlineUsers.length === 0 && <li className="text-slate-400 text-sm">Loading...</li>}
+                {team.map(p => {
+                  const online = onlineUsers.some(u => u.email === p.email)
+                  return (
+                    <li key={p.id} className="flex items-center gap-3">
+                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${online ? 'bg-green-500' : 'bg-slate-300'}`} />
+                      <div className="min-w-0">
+                        <p className="font-semibold">
+                          {p.full_name || p.email}{p.email === email && <span className="text-slate-400 font-normal"> (you)</span>}{p.role === 'owner' && <span className="ml-2 rounded bg-[#f4c84b] px-2 py-0.5 text-xs font-semibold text-[#5c1018]">Owner</span>}
+                        </p>
+                        {p.email && <p className="text-sm text-slate-500 break-all">{p.email}</p>}
+                      </div>
+                      <span className={`ml-auto text-xs ${online ? 'text-green-600' : 'text-slate-400'}`}>
+                        {online ? 'Online' : 'Offline'}
+                      </span>
+                    </li>
+                  )
+                })}
+                {team.length === 0 && <li className="text-slate-400 text-sm">Loading...</li>}
               </ul>
             </section>
+
+            <section className={`${card} p-4 mt-6`}>
+              <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-1">
+                Approved emails ({approved.length})
+              </h3>
+              <p className="text-sm text-slate-500 mb-3">
+                Only these emails can create an account in {company || 'your company'}.
+              </p>
+
+              {isOwner && (
+                <form onSubmit={addApproved} className="flex gap-2 mb-3">
+                  <input type="email" required placeholder="employee@email.com" value={newApproved}
+                    onChange={e => setNewApproved(e.target.value)}
+                    className="border rounded-md px-3 py-1.5 text-sm w-64 max-w-full min-w-0" />
+                  <button className="bg-[#710d18] text-white text-sm px-3 py-1.5 rounded-md">Add</button>
+                </form>
+              )}
+
+              <ul className="space-y-2">
+                {approved.map(a => (
+                  <li key={a.email} className="flex items-center justify-between gap-3 text-sm">
+                    <span className="break-all">{a.email}</span>
+                    {isOwner && a.email !== email.toLowerCase() && (
+                      <button onClick={() => removeApproved(a.email)} className="text-red-700 font-semibold">Remove</button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+
+            {deleteStep > 0 && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+                <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+                  {deleteStep === 1 && (
+                    <form onSubmit={verifyPassword} className="space-y-3">
+                      <h3 className="text-xl font-bold text-red-700">Delete company</h3>
+                      <p className="text-sm text-slate-500">Step 1 of 3: confirm that it is you.</p>
+                      <label className="block text-sm font-semibold text-slate-700">
+                        Enter your password
+                        <input required type="password" value={deletePassword} autoFocus
+                          onChange={e => setDeletePassword(e.target.value)}
+                          className="mt-1 w-full border rounded-lg p-3 font-normal" />
+                      </label>
+                      <div className="flex justify-end gap-3 pt-2">
+                        <button type="button" onClick={closeDelete} className="border px-4 py-2 rounded-lg">Cancel</button>
+                        <button className="bg-red-700 text-white px-4 py-2 rounded-lg">Continue</button>
+                      </div>
+                    </form>
+                  )}
+
+                  {deleteStep === 2 && (
+                    <form onSubmit={verifyEmail} className="space-y-3">
+                      <h3 className="text-xl font-bold text-red-700">Confirm email</h3>
+                      <p className="text-sm text-slate-500">Step 2 of 3: type your account email, {email}</p>
+                      <label className="block text-sm font-semibold text-slate-700">
+                        Confirm your email
+                        <input required type="email" value={deleteEmail} autoFocus
+                          onChange={e => setDeleteEmail(e.target.value)}
+                          className="mt-1 w-full border rounded-lg p-3 font-normal" />
+                      </label>
+                      <div className="flex justify-end gap-3 pt-2">
+                        <button type="button" onClick={closeDelete} className="border px-4 py-2 rounded-lg">Cancel</button>
+                        <button className="bg-red-700 text-white px-4 py-2 rounded-lg">Continue</button>
+                      </div>
+                    </form>
+                  )}
+
+                  {deleteStep === 3 && (
+                    <div className="space-y-3">
+                      <h3 className="text-xl font-bold text-red-700">Are you sure?</h3>
+                      <p className="text-sm font-bold text-slate-800">
+                        This permanently deletes {company}: all jobs, installers, measurements, approved emails and every
+                        account in this company. This cannot be undone.
+                      </p>
+                      <div className="flex justify-end gap-3 pt-2">
+                        <button onClick={closeDelete} className="border px-4 py-2 rounded-lg">Cancel</button>
+                        <button onClick={deleteCompany} className="bg-red-700 text-white px-4 py-2 rounded-lg">
+                          Yes, delete company
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </>
         )}
         {activePage === 'Installers' && (
