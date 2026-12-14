@@ -413,7 +413,7 @@ function App() {
 
   // Soft delete: the job moves to the history and keeps its ID
   async function deleteJob(job) {
-    if (!window.confirm(`Delete the job for ${job.customer}? It will stay in the deleted history.`)) return
+    if (!window.confirm(`Delete the job for ${job.customer}? It will be moved to the Trash.`)) return
 
     const deletedAt = new Date().toISOString()
     const { error } = await supabase
@@ -445,6 +445,22 @@ function App() {
 
     setDeletedJobs(current => current.filter(j => j.id !== job.id))
     setJobs(current => [...current, { ...job, deletedAt: null }])
+  }
+
+  // Removes a job from the deleted history for good
+  async function purgeJob(job) {
+    if (!window.confirm(`Permanently delete the job for ${job.customer}? It cannot be restored.`)) return
+
+    const { error } = await supabase
+      .from('installation_jobs')
+      .delete()
+      .eq('id', job.id)
+      .select()
+      .single()
+
+    if (error) return alert('Failed to delete permanently: ' + error.message)
+
+    setDeletedJobs(current => current.filter(j => j.id !== job.id))
   }
 
   const updateStatus = async (id, status) => {
@@ -700,7 +716,7 @@ function App() {
 
             <section className={`${card} p-6 mt-8`}>
               <button onClick={() => setShowDeleted(!showDeleted)} className="text-sm font-semibold text-[#710d18]">
-                {showDeleted ? 'Hide' : 'Show'} deleted jobs ({deletedJobs.length})
+                {showDeleted ? '▾' : '▸'} Trash
               </button>
               {showDeleted && (
                 <div className="overflow-x-auto mt-4">
@@ -718,12 +734,15 @@ function App() {
                           <td className="p-3">{job.installer}</td>
                           <td className="p-3">{new Date(job.deletedAt).toLocaleDateString()}</td>
                           <td className="p-3">
-                            <button onClick={() => restoreJob(job)} className="text-blue-700 font-semibold">Restore</button>
+                            <div className="flex gap-3 font-semibold">
+                              <button onClick={() => restoreJob(job)} className="text-blue-700">Restore</button>
+                              <button onClick={() => purgeJob(job)} className="text-red-700">Delete permanently</button>
+                            </div>
                           </td>
                         </tr>
                       ))}
                       {deletedJobs.length === 0 && (
-                        <tr><td colSpan={7} className="p-6 text-center text-slate-400">No deleted jobs.</td></tr>
+                        <tr><td colSpan={7} className="p-6 text-center text-slate-400">Trash is empty.</td></tr>
                       )}
                     </tbody>
                   </table>

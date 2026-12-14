@@ -127,7 +127,7 @@ function Picker({ value, options, empty, onChange, required }) {
 }
 
 // Shared page: summary cards, add/edit form, records table
-function Records({ title, noun, store, fields, columns, stats, rows, filters, prepare = x => x, detail, detailLabel, inlineAdd, defaults = {} }) {
+function Records({ title, noun, store, fields, columns, stats, rows, filters, prepare = x => x, detail, detailLabel, inlineAdd, removeMessage, defaults = {} }) {
   const [form, setForm] = useState(null)
   const [openId, setOpenId] = useState(null)
   const blank = Object.fromEntries(fields.map(f => [f.name, f.options && !f.empty ? f.options[0] : '']))
@@ -139,7 +139,7 @@ function Records({ title, noun, store, fields, columns, stats, rows, filters, pr
   }
 
   async function remove(id) {
-    if (!window.confirm(`Delete this ${noun}?`)) return
+    if (!window.confirm(removeMessage || `Delete this ${noun}?`)) return
     if (await store.remove(id) && form?.id === id) setForm(null)
   }
 
@@ -294,14 +294,34 @@ const sizeText = m => {
 
 export function Measurements({ measurements, store, jobs }) {
   const [filter, setFilter] = useState({ search: '', date: '', status: '' })
+  const [showTrash, setShowTrash] = useState(false)
   const jobOf = id => jobs.find(j => String(j.id) === String(id))
   // Fills in older records and keeps the customer name in sync with the job
-  const items = measurements.map(m => ({
+  const all = measurements.map(m => ({
     objectType: 'Window', unit: 'cm', objectName: '', ...m,
     customer: jobOf(m.jobId)?.customer || m.customer || '',
     room: jobOf(m.jobId)?.room || m.room || '',
   }))
+  // Deleted measurements stay in the trash until they are removed permanently
+  const items = all.filter(m => !m.deletedAt)
+  const trash = all.filter(m => m.deletedAt)
   const count = status => items.filter(m => m.status === status).length
+
+  const moveToTrash = id => {
+    const raw = measurements.find(x => x.id === id)
+    return store.save({ ...raw, deletedAt: new Date().toISOString() })
+  }
+
+  async function restore(m) {
+    const { deletedAt, ...rest } = measurements.find(x => x.id === m.id)
+    await store.save(rest)
+  }
+
+  async function purge(m) {
+    if (!window.confirm('Permanently delete this measurement? It cannot be restored.')) return
+    await store.remove(m.id)
+  }
+
   const jobText = m => {
     const job = jobOf(m.jobId)
     return job ? `${job.room || 'Job'} (${job.date})` : m.jobId ? 'Job deleted' : 'Not linked'
@@ -356,7 +376,9 @@ export function Measurements({ measurements, store, jobs }) {
   const today = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
 
   return (
-    <Records title="Measurements" noun="Measurement" store={store}
+    <>
+    <Records title="Measurements" noun="Measurement" store={{ ...store, remove: moveToTrash }}
+      removeMessage="Move this measurement to the Trash?"
       fields={fields} prepare={prepare} defaults={{ date: today }}
       stats={[['Total Records', items.length], ['Pending', count('Pending')], ['Verified', count('Verified')], ['For Revision', count('For Revision')]]}
       filters={<>
@@ -387,5 +409,42 @@ export function Measurements({ measurements, store, jobs }) {
           <div><dt className="text-slate-500">Installation Job</dt><dd className="font-semibold">{jobText(m)}</dd></div>
         </dl>
       )} />
+
+    <section className={`${card} p-6 mt-8`}>
+      <button onClick={() => setShowTrash(!showTrash)} className="text-sm font-semibold text-[#710d18]">
+        {showTrash ? '▾' : '▸'} Trash
+      </button>
+      {showTrash && (
+        <div className="overflow-x-auto mt-4">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-[#faf7f0] text-slate-500">
+              <tr>{['ID', 'Customer', 'Room/Area', 'Object', 'Dimensions', 'Deleted on', 'Actions'].map(h => <th key={h} className="p-3">{h}</th>)}</tr>
+            </thead>
+            <tbody>
+              {trash.map(m => (
+                <tr key={m.id} className="border-t">
+                  <td className="p-3">{jobOf(m.jobId) ? jobCode(jobOf(m.jobId)) : '—'}</td>
+                  <td className="p-3 font-semibold">{m.customer}</td>
+                  <td className="p-3">{m.room || '—'}</td>
+                  <td className="p-3">{objectName(m)}</td>
+                  <td className="p-3">{sizeText(m)}</td>
+                  <td className="p-3">{new Date(m.deletedAt).toLocaleDateString()}</td>
+                  <td className="p-3">
+                    <div className="flex gap-3 font-semibold">
+                      <button onClick={() => restore(m)} className="text-blue-700">Restore</button>
+                      <button onClick={() => purge(m)} className="text-red-700">Delete permanently</button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {trash.length === 0 && (
+                <tr><td colSpan={7} className="p-6 text-center text-slate-400">Trash is empty.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+    </>
   )
 }
