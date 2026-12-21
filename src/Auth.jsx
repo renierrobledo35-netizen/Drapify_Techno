@@ -2,8 +2,8 @@ import { useState } from 'react'
 import { supabase } from './supabase'
 
 const titles = {
-  login: ['Welcome Back', 'Log in with your company email and your own email.'],
-  company: ['Create your company', 'Register your curtain business. You will be the owner.'],
+  login: ['Welcome Back'],
+  company: ['Create your company', 'Register your curtain business. The company email will be your account email.'],
   join: ['Join your company', 'Use the email your company owner approved.'],
   forgot: ['Forgot password', 'Enter your email and we will send you a reset link.'],
 }
@@ -81,7 +81,8 @@ export default function Auth() {
     setMessage('')
 
     const companyEmail = form.companyEmail.trim().toLowerCase()
-    const email = form.email.trim()
+    // The owner signs in with the company email itself
+    const email = mode === 'company' ? companyEmail : form.email.trim()
     const fullName = form.fullName.trim()
 
     try {
@@ -129,14 +130,16 @@ export default function Auth() {
                 signup_type: 'company',
                 company_name: form.companyName.trim(),
                 company_email: companyEmail,
-                full_name: fullName,
+                full_name: form.companyName.trim(),
               }
             : { signup_type: 'member', company_email: companyEmail, full_name: fullName },
         },
       })
       if (error) throw error
 
-      setMessage('Account created! You can now log in with your company email and your email.')
+      setMessage(mode === 'company'
+        ? 'Company created! Log in with the company email in both email fields.'
+        : 'Account created! You can now log in with your company email and your email.')
     } catch (error) {
       setMessage(error.message)
     } finally {
@@ -164,14 +167,16 @@ export default function Auth() {
             value={form.companyEmail} onChange={set('companyEmail')} />
         )}
 
-        {(mode === 'company' || mode === 'join') && (
+        {mode === 'join' && (
           <input className={inputClass} placeholder="Your Full Name" required
             value={form.fullName} onChange={set('fullName')} />
         )}
 
-        <input className={inputClass} type="email"
-          placeholder={mode === 'login' || mode === 'forgot' ? 'Your Email' : 'Your Email Address'} required
-          value={form.email} onChange={set('email')} />
+        {mode !== 'company' && (
+          <input className={inputClass} type="email"
+            placeholder={mode === 'login' || mode === 'forgot' ? 'Your Email' : 'Your Email Address'} required
+            value={form.email} onChange={set('email')} />
+        )}
 
         {mode !== 'forgot' && (
           <input className={inputClass} type="password"

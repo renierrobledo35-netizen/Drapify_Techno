@@ -4,9 +4,58 @@ import Auth, { ResetPassword } from './Auth'
 import { supabase } from './supabase'
 
 const teams = ['Team A', 'Team B', 'Team C', 'Team D']
-const menuItems = ['Dashboard', 'Installation Jobs', 'Schedule', 'Installers', 'Measurements', 'Account']
+const menuItems = ['Dashboard', 'Installation Jobs', 'Schedule', 'Installers', 'Measurements', 'Settings']
 const emptyForm = { customer: '', room: '', date: '', endDate: '', installer: '' }
-const card = 'bg-white rounded-2xl border border-[#eee5d6] shadow-sm'
+const card = 'dr-card bg-white rounded-2xl border border-[#eee5d6] shadow-sm'
+
+// Company appearance: saved by the owner, applied to everyone in the company
+const defaultTheme = {
+  primary: '#710d18', background: '#f8f7f4', sidebar: '#710d18', card: '#ffffff',
+  heading: '#65101b', body: '#1e293b', sidebarText: '#ffffff', accent: '#f4c84b', font: 'Default',
+}
+const fonts = {
+  Default: 'ui-sans-serif, system-ui, sans-serif',
+  Poppins: "'Poppins', sans-serif",
+  Inter: "'Inter', sans-serif",
+  Roboto: "'Roboto', sans-serif",
+  Montserrat: "'Montserrat', sans-serif",
+  'Playfair Display': "'Playfair Display', serif",
+}
+const themeFields = [
+  ['primary', 'Theme color'], ['background', 'Background color'], ['sidebar', 'Sidebar color'],
+  ['card', 'Card color'], ['heading', 'Heading text'], ['body', 'Body text'], ['sidebarText', 'Sidebar text'], ['accent', 'Selected menu color'],
+]
+const emptyBrand = { id: null, name: '', logo: null, theme: {} }
+
+// Dark or light text, whichever is readable on the given color
+const readable = hex => {
+  const n = parseInt(hex.slice(1), 16)
+  return 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > 160 ? '#1f2937' : '#ffffff'
+}
+
+// Overrides the fixed Drapify colors, so every page follows the company theme
+function themeCss(t) {
+  const font = t.font === 'Default'
+    ? ''
+    : `@import url('https://fonts.googleapis.com/css2?family=${t.font.replace(/ /g, '+')}:wght@400;600;700&display=swap');\n`
+  return `${font}
+.dr-theme { --primary: ${t.primary}; --on-primary: ${readable(t.primary)}; --bg: ${t.background}; --side: ${t.sidebar};
+  --side-text: ${t.sidebarText}; --card: ${t.card}; --heading: ${t.heading}; --body: ${t.body};
+  --accent: ${t.accent}; --on-accent: ${readable(t.accent)};
+  --side-soft: color-mix(in srgb, ${t.sidebar} 85%, white); }
+.dr-theme[class~="bg-[#f8f7f4]"] { background-color: var(--bg) !important; color: var(--body) !important; }
+.dr-theme [class~="bg-[#710d18]"] { background-color: var(--primary) !important; color: var(--on-primary) !important; }
+.dr-theme [class~="text-[#710d18]"] { color: var(--primary) !important; }
+.dr-theme [class~="border-[#710d18]"] { border-color: var(--primary) !important; }
+.dr-theme [class~="ring-[#710d18]"] { --tw-ring-color: var(--primary) !important; }
+.dr-theme [class~="text-[#65101b]"] { color: var(--heading) !important; }
+.dr-theme .dr-card { background-color: var(--card) !important; }
+.dr-theme .dr-side { background-color: var(--side) !important; color: var(--side-text) !important; }
+.dr-theme .dr-side :is([class~="text-white"], [class~="text-red-100"], [class~="text-[#ffd45c]"], [class~="text-[#e7bd57]"]) { color: var(--side-text) !important; }
+.dr-theme .dr-side [class~="bg-[#f4c84b]"] { background-color: var(--accent) !important; color: var(--on-accent) !important; }
+.dr-theme .dr-side [class~="bg-[#8a2630]"] { background-color: var(--side-soft) !important; }
+.dr-theme .dr-side [class~="hover:bg-[#8a2630]"]:hover { background-color: var(--side-soft) !important; }`
+}
 
 // Local na petsa (UTC ang toISOString, kaya mali bago mag-8 AM sa PH)
 const toDateString = d =>
@@ -75,6 +124,17 @@ const toJob = job => ({
   deletedAt: job.deleted_at,
 })
 
+// Round photo, or the first letter when there is no photo
+function Avatar({ url, name, className = 'h-10 w-10' }) {
+  return url
+    ? <img src={url} alt="" className={`${className} shrink-0 rounded-full object-cover`} />
+    : (
+      <div className={`${className} flex shrink-0 items-center justify-center rounded-full bg-[#710d18] font-bold text-[#ffd45c]`}>
+        {(name || '?')[0].toUpperCase()}
+      </div>
+    )
+}
+
 function JobTable({ jobs, emptyText, onStatus, onEdit, onDelete }) {
   const headers = ['ID', 'Customer', 'Room / Area', 'Start Date', 'End Date', 'Installer']
   if (onStatus) headers.push('Status')
@@ -136,7 +196,14 @@ function App() {
   const [team, setTeam] = useState([])
   const [approved, setApproved] = useState([])
   const [newApproved, setNewApproved] = useState('')
-  const [company, setCompany] = useState('')
+  const [brand, setBrand] = useState(emptyBrand)
+  const company = brand.name
+  const [themeDraft, setThemeDraft] = useState(null)
+  const [showPassword, setShowPassword] = useState(false)
+  const [accountTab, setAccountTab] = useState('Profile')
+  const [profileName, setProfileName] = useState(null)
+  const [companyName, setCompanyName] = useState(null)
+  const [passwords, setPasswords] = useState({ current: '', next: '', confirm: '' })
   const [menuOpen, setMenuOpen] = useState(false)
   const [deleteStep, setDeleteStep] = useState(0)
   const [deleteEmail, setDeleteEmail] = useState('')
@@ -181,7 +248,8 @@ function App() {
         setDeletedJobs([])
         setTeam([])
         setApproved([])
-        setCompany('')
+        setBrand(emptyBrand)
+        setThemeDraft(null)
       }
       setSession(session)
       setAuthLoading(false)
@@ -218,24 +286,38 @@ function App() {
     fetchJobs()
   }, [session])
 
-  // Company name for the sidebar
+  // Company name, logo and appearance (loaded right after login)
   useEffect(() => {
     if (!session) return
 
     supabase
       .from('businesses')
-      .select('business_name')
+      .select('id, business_name, logo_url, theme')
       .maybeSingle()
-      .then(({ data }) => setCompany(data?.business_name || ''))
+      .then(({ data }) => {
+        if (data) setBrand({ id: data.id, name: data.business_name, logo: data.logo_url, theme: data.theme || {} })
+      })
+
+    // The owner changes the design: everyone in the company sees it
+    const channel = supabase
+      .channel('live-company')
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'businesses' }, ({ new: row }) => {
+        setBrand(current => (current.id === row.id
+          ? { id: row.id, name: row.business_name, logo: row.logo_url, theme: row.theme || {} }
+          : current))
+      })
+      .subscribe()
+
+    return () => { supabase.removeChannel(channel) }
   }, [session?.user?.id])
 
   // Accounts and approved emails of this company (loaded when the Account page opens)
   useEffect(() => {
-    if (!session || activePage !== 'Account') return
+    if (!session || activePage !== 'Settings') return
 
     supabase
       .from('profiles')
-      .select('id, full_name, email, role')
+      .select('id, full_name, email, role, avatar_url')
       .order('full_name', { ascending: true })
       .then(({ data, error }) => {
         if (error) return alert('Failed to load accounts: ' + error.message)
@@ -344,6 +426,8 @@ function App() {
     if (form.endDate < form.date) return alert('End date must be on or after the start date.')
     if ([form.date, form.endDate].some(d => isWeekend(d) || getHoliday(d)))
       return alert("Jobs can't start or end on a weekend or holiday.")
+
+    if (!editingId && form.date < today) return alert("The start date can't be in the past.")
 
     const hasConflict = jobs.some(job =>
       job.id !== editingId && job.installer === form.installer &&
@@ -497,6 +581,115 @@ function App() {
     setApproved(current => current.filter(a => a.email !== mail))
   }
 
+  async function saveName(e) {
+    e.preventDefault()
+    const name = (profileName ?? displayName).trim()
+    if (!name) return
+
+    const { error } = await supabase.rpc('update_my_name', { p_name: name })
+    if (error) return alert('Could not save your name: ' + error.message)
+
+    await supabase.auth.updateUser({ data: { full_name: name } })
+    setTeam(current => current.map(p => (p.id === session.user.id ? { ...p, full_name: name } : p)))
+    setProfileName(null)
+    alert('Name updated.')
+  }
+
+  async function changePassword(e) {
+    e.preventDefault()
+    if (passwords.next.length < 6) return alert('The new password needs at least 6 characters.')
+    if (passwords.next !== passwords.confirm) return alert('The new passwords do not match.')
+
+    const { error: checkError } = await supabase.auth.signInWithPassword({ email, password: passwords.current })
+    if (checkError) return alert('Your current password is wrong.')
+
+    const { error } = await supabase.auth.updateUser({ password: passwords.next })
+    if (error) return alert('Could not change the password: ' + error.message)
+
+    setPasswords({ current: '', next: '', confirm: '' })
+    setShowPassword(false)
+    alert('Password changed.')
+  }
+
+  async function uploadAvatar(e) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) return alert('Use a PNG, JPG or WEBP image.')
+    if (file.size > 2 * 1024 * 1024) return alert('The image must be 2 MB or smaller.')
+
+    const path = `${session.user.id}/avatar`
+    const { error } = await supabase.storage.from('avatars').upload(path, file, { upsert: true, contentType: file.type })
+    if (error) return alert('Upload failed: ' + error.message)
+
+    const url = `${supabase.storage.from('avatars').getPublicUrl(path).data.publicUrl}?v=${Date.now()}`
+    const { error: saveError } = await supabase.rpc('set_my_avatar', { p_url: url })
+    if (saveError) return alert('Could not save your photo: ' + saveError.message)
+
+    setTeam(current => current.map(p => (p.id === session.user.id ? { ...p, avatar_url: url } : p)))
+  }
+
+  async function removeAvatar() {
+    await supabase.storage.from('avatars').remove([`${session.user.id}/avatar`])
+    const { error } = await supabase.rpc('set_my_avatar', { p_url: null })
+    if (error) return alert('Could not remove your photo: ' + error.message)
+
+    setTeam(current => current.map(p => (p.id === session.user.id ? { ...p, avatar_url: null } : p)))
+  }
+
+  // Owner only: the database functions check the role again
+  async function saveCompanyName(e) {
+    e.preventDefault()
+    const name = (companyName ?? company).trim()
+    if (!name) return
+
+    const { error } = await supabase.rpc('update_company', { p_name: name, p_theme: null })
+    if (error) return alert('Could not save the company name: ' + error.message)
+
+    // The owner profile name is the company name
+    await supabase.rpc('update_my_name', { p_name: name })
+    await supabase.auth.updateUser({ data: { full_name: name } })
+
+    setBrand(current => ({ ...current, name }))
+    setCompanyName(null)
+  }
+
+  async function uploadLogo(e) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) return alert('Use a PNG, JPG or WEBP image.')
+    if (file.size > 2 * 1024 * 1024) return alert('The image must be 2 MB or smaller.')
+
+    const path = `${brand.id}/logo`
+    const { error } = await supabase.storage.from('company-logos').upload(path, file, { upsert: true, contentType: file.type })
+    if (error) return alert('Upload failed: ' + error.message)
+
+    const url = `${supabase.storage.from('company-logos').getPublicUrl(path).data.publicUrl}?v=${Date.now()}`
+    const { error: saveError } = await supabase.rpc('set_company_logo', { p_url: url })
+    if (saveError) return alert('Could not save the logo: ' + saveError.message)
+
+    setBrand(current => ({ ...current, logo: url }))
+  }
+
+  async function removeLogo() {
+    if (!window.confirm('Remove the company logo?')) return
+
+    await supabase.storage.from('company-logos').remove([`${brand.id}/logo`])
+    const { error } = await supabase.rpc('set_company_logo', { p_url: null })
+    if (error) return alert('Could not remove the logo: ' + error.message)
+
+    setBrand(current => ({ ...current, logo: null }))
+  }
+
+  async function saveAppearance() {
+    const { error } = await supabase.rpc('update_company', { p_name: null, p_theme: themeDraft })
+    if (error) return alert('Could not save the appearance: ' + error.message)
+
+    setBrand(current => ({ ...current, theme: themeDraft }))
+    setThemeDraft(null)
+  }
+
   function closeDelete() {
     setDeleteStep(0)
     setDeleteEmail('')
@@ -576,24 +769,62 @@ function App() {
   const email = session.user.email
   const displayName = session.user.user_metadata?.full_name || email
   const isOwner = team.find(p => p.id === session.user.id)?.role === 'owner'
+  // The owner sees a live preview while editing; everyone else gets the saved design
+  const theme = { ...defaultTheme, ...(themeDraft || brand.theme) }
+  // The owner is pinned on top, everyone else is alphabetical
+  const sortedTeam = [...team].sort((a, b) =>
+    (b.role === 'owner') - (a.role === 'owner') ||
+    (a.full_name || a.email || '').localeCompare(b.full_name || b.email || ''))
+  const myAvatar = team.find(p => p.id === session.user.id)?.avatar_url
+
+  // The owner is the company: same name and same picture. Employees get a profile.
+  const tabs = isOwner ? ['Company', 'Accounts', 'Appearance'] : ['Profile', 'Accounts']
+  const activeTab = tabs.includes(accountTab) ? accountTab : tabs[0]
+
+  const signedIn = (name, photo) => (
+    <section className={`${card} p-6 mb-6`}>
+      <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-4">Signed in as</h3>
+      <div className="flex items-center gap-4">
+        <Avatar url={photo} name={name} className="h-16 w-16 text-2xl" />
+        <div className="min-w-0">
+          <p className="font-semibold text-lg">{name}</p>
+          <p className="text-sm text-slate-500 break-all">{email}</p>
+        </div>
+      </div>
+    </section>
+  )
+
+  const passwordSection = (
+    <section className={`${card} p-6`}>
+      <button onClick={() => setShowPassword(!showPassword)} className="text-sm font-semibold text-[#710d18]">
+        Change password
+      </button>
+      {showPassword && (
+        <form onSubmit={changePassword} className="mt-4 grid max-w-sm gap-3">
+          {[['current', 'Current password'], ['next', 'New password'], ['confirm', 'Confirm new password']].map(([key, label]) => (
+            <input key={key} required type="password" placeholder={label} value={passwords[key]}
+              onChange={e => setPasswords({ ...passwords, [key]: e.target.value })}
+              className="border rounded-md px-3 py-2 text-sm" />
+          ))}
+          <button className="bg-[#710d18] text-white text-sm px-3 py-2 rounded-md justify-self-start">Save new password</button>
+        </form>
+      )}
+    </section>
+  )
 
   return (
-    <div className="min-h-screen bg-[#f8f7f4] flex text-slate-800">
-      <aside className="w-56 shrink-0 bg-[#710d18] text-white p-4 flex flex-col min-h-screen">
-        <div className="flex items-center gap-3 mb-10">
-          <img src="/drapify-logo-fixed (1).png" alt="Drapify Logo"
-            className="w-16 h-16 object-contain rounded-full shrink-0" />
-          <div>
-            <h1 className="text-xl font-bold text-[#ffd45c]">Drapify</h1>
-            <p className="text-[11px] text-red-100 whitespace-nowrap">Installation Management</p>
-            {company && <p className="text-xs font-semibold text-[#ffd45c] mt-1 break-words">{company}</p>}
-          </div>
+    <div className="dr-theme min-h-screen bg-[#f8f7f4] flex text-slate-800" style={{ fontFamily: fonts[theme.font] }}>
+      <style>{themeCss(theme)}</style>
+      <aside className="dr-side w-56 shrink-0 bg-[#710d18] text-white p-4 flex flex-col min-h-screen">
+        <div className="mb-8 flex items-center gap-3">
+          <Avatar url={brand.logo} name={company || 'Drapify'} className="h-11 w-11 text-lg ring-2 ring-white/30" />
+          <h1 className="min-w-0 break-words text-sm font-semibold leading-tight text-[#ffd45c]">{company || 'Drapify'}</h1>
         </div>
 
         <p className="text-xs font-bold text-[#e7bd57] uppercase tracking-widest mb-4">Main Menu</p>
         <nav className="space-y-2">
           {menuItems.map(item => (
-            <button key={item} onClick={() => setActivePage(item)}
+            <button key={item} onClick={() => { setActivePage(item); setThemeDraft(null) }}
               className={`w-full text-left px-4 py-3 rounded-xl text-sm font-medium ${
                 activePage === item ? 'bg-[#f4c84b] text-[#5c1018]' : 'hover:bg-[#8a2630]'
               }`}>
@@ -623,8 +854,8 @@ function App() {
               <h2 className="text-lg font-medium text-slate-400">Dashboard</h2>
               <style>{`@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&display=swap');`}</style>
               <h1 className="text-4xl md:text-5xl font-bold leading-tight mt-3 text-[#65101b]"
-                style={{ fontFamily: "'Playfair Display', Georgia, serif" }}>
-                Welcome to Drapify
+                style={{ fontFamily: theme.font === 'Default' ? "'Playfair Display', Georgia, serif" : fonts[theme.font] }}>
+                Welcome to {company || 'Drapify'}
               </h1>
               <p className="text-slate-500 mt-2">Manage your curtain installation operations.</p>
             </header>
@@ -778,7 +1009,8 @@ function App() {
                 const date = toDateString(new Date(year, month, i + 1))
                 const dayJobs = jobsOn(date)
                 const holiday = getHoliday(date)
-                const unavailable = isWeekend(date) || holiday ||
+                // Past dates look the same as weekends and holidays: they cannot be booked
+                const unavailable = date < today || isWeekend(date) || holiday ||
                   teams.every(team => dayJobs.some(j => j.installer === team))
 
                 return (
@@ -787,15 +1019,14 @@ function App() {
                       selectedDate === date ? 'border-[#710d18] ring-2 ring-[#710d18]' : 'border-slate-200'
                     } ${unavailable ? 'bg-yellow-100 text-yellow-800' : 'bg-slate-50 text-slate-700'}`}>
                     {i + 1}
-                    {holiday && <span className="block text-[10px] font-normal">Holiday</span>}
-                    {dayJobs.length > 0 && <span className="block text-xs font-normal">{dayJobs.length} job(s)</span>}
+                    {dayJobs.length > 0 && <span className="block text-xs font-normal">{dayJobs.length}</span>}
                   </button>
                 )
               })}
             </div>
 
             <div className="flex gap-4 mt-4 text-xs text-slate-500">
-              <span>🟨 Unavailable / Weekend</span>
+              <span>🟨 Unavailable</span>
               <span>⬜ Available</span>
             </div>
 
@@ -803,8 +1034,10 @@ function App() {
               <div className="mt-8 border-t pt-6">
                 <h4 className="font-bold text-[#65101b] text-lg">{parseDate(selectedDate).toDateString()}</h4>
 
-                {isWeekend(selectedDate) || getHoliday(selectedDate) ? (
-                  <p className="text-yellow-700 text-sm mt-4">No available teams. This date is a holiday or weekend.</p>
+                {selectedDate < today || isWeekend(selectedDate) || getHoliday(selectedDate) ? (
+                  <p className="text-yellow-700 text-sm mt-4">
+                    {selectedDate < today ? 'This date has already passed.' : 'No available teams on this date.'}
+                  </p>
                 ) : (
                   <>
                     <h5 className="font-semibold mt-4 mb-2">Available Teams</h5>
@@ -817,7 +1050,7 @@ function App() {
                   </>
                 )}
 
-                <h5 className="font-semibold mt-6 mb-2">Appointments</h5>
+                <h5 className="font-semibold mt-6 mb-2">{selectedDate < today ? 'Past appointments' : 'Appointments'}</h5>
                 {selectedDayJobs.map(job => (
                   <div key={job.id} className="border rounded-lg p-3 mb-2 text-sm">
                     <p className="font-semibold">{jobCode(job)} · {job.customer}</p>
@@ -831,10 +1064,10 @@ function App() {
           </section>
         )}
 
-        {activePage === 'Account' && (
+        {activePage === 'Settings' && (
           <>
             <div className="flex items-center justify-between mb-6">
-              <h2 className="text-2xl font-bold text-[#65101b]">Account</h2>
+              <h2 className="text-2xl font-bold text-[#65101b]">Settings</h2>
 
               {isOwner && (
                 <div className="relative">
@@ -857,32 +1090,66 @@ function App() {
               )}
             </div>
 
+            <div className="mb-6 flex gap-2 border-b">
+              {tabs.map(tab => (
+                <button key={tab} onClick={() => { setAccountTab(tab); setThemeDraft(null) }}
+                  className={`-mb-px border-b-2 px-4 py-2 text-sm font-semibold ${
+                    activeTab === tab ? 'border-[#710d18] text-[#710d18]' : 'border-transparent text-slate-500'
+                  }`}>
+                  {tab}
+                </button>
+              ))}
+            </div>
+
+            {activeTab === 'Profile' && (
+            <>
+            {signedIn(displayName, myAvatar)}
+
             <section className={`${card} p-6 mb-6`}>
-              <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-4">Signed in as</h3>
-              <div className="flex items-center gap-4">
-                <div className="w-14 h-14 rounded-full bg-[#710d18] text-[#ffd45c] flex items-center justify-center text-xl font-bold">
-                  {displayName[0].toUpperCase()}
-                </div>
-                <div className="min-w-0">
-                  <p className="font-semibold text-lg">{displayName}</p>
-                  <p className="text-sm text-slate-500 break-all">{email}</p>
-                </div>
-              </div>
+              <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-3">Your name</h3>
+              <form onSubmit={saveName} className="flex gap-2">
+                <input required value={profileName ?? displayName} onChange={e => setProfileName(e.target.value)}
+                  className="border rounded-md px-3 py-2 text-sm w-72 max-w-full" />
+                <button className="bg-[#710d18] text-white text-sm px-3 py-2 rounded-md">Save</button>
+              </form>
             </section>
+
+            <section className={`${card} p-6 mb-6`}>
+              <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-3">Your photo</h3>
+              <div className="flex items-center gap-4 text-sm">
+                <label className="cursor-pointer rounded-md bg-[#710d18] px-3 py-2 text-white">
+                  {myAvatar ? 'Change photo' : 'Upload photo'}
+                  <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={uploadAvatar} />
+                </label>
+                {myAvatar && <button onClick={removeAvatar} className="font-semibold text-red-700">Remove photo</button>}
+              </div>
+              <p className="mt-2 text-xs text-slate-400">PNG, JPG or WEBP, up to 2 MB.</p>
+            </section>
+
+            {passwordSection}
+            </>
+            )}
+
+            {activeTab === 'Accounts' && (
+            <>
 
             <section className={`${card} p-6`}>
               <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-4">
                 Accounts ({team.length}) · {onlineUsers.length} online
               </h3>
               <ul className="space-y-3">
-                {team.map(p => {
+                {sortedTeam.map(p => {
                   const online = onlineUsers.some(u => u.email === p.email)
                   return (
                     <li key={p.id} className="flex items-center gap-3">
-                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${online ? 'bg-green-500' : 'bg-slate-300'}`} />
+                      <div className="relative shrink-0">
+                        <Avatar url={p.role === 'owner' ? brand.logo : p.avatar_url}
+                          name={p.role === 'owner' ? company : p.full_name || p.email} className="h-10 w-10" />
+                        <span className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white ${online ? 'bg-green-500' : 'bg-slate-300'}`} />
+                      </div>
                       <div className="min-w-0">
                         <p className="font-semibold">
-                          {p.full_name || p.email}{p.email === email && <span className="text-slate-400 font-normal"> (you)</span>}{p.role === 'owner' && <span className="ml-2 rounded bg-[#f4c84b] px-2 py-0.5 text-xs font-semibold text-[#5c1018]">Owner</span>}
+                          {p.role === 'owner' ? 'Owner' : p.full_name || p.email}{p.email === email && <span className="text-slate-400 font-normal"> (you)</span>}
                         </p>
                         {p.email && <p className="text-sm text-slate-500 break-all">{p.email}</p>}
                       </div>
@@ -896,6 +1163,7 @@ function App() {
               </ul>
             </section>
 
+            {isOwner && (
             <section className={`${card} p-4 mt-6`}>
               <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-1">
                 Approved emails ({approved.length})
@@ -924,6 +1192,70 @@ function App() {
                 ))}
               </ul>
             </section>
+            )}
+            </>
+            )}
+
+            {activeTab === 'Company' && isOwner && (
+              <>
+                {signedIn(company || displayName, brand.logo)}
+
+                <section className={`${card} p-6 mb-6`}>
+                  <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-3">Company name</h3>
+                  <form onSubmit={saveCompanyName} className="flex gap-2">
+                    <input required value={companyName ?? company} onChange={e => setCompanyName(e.target.value)}
+                      className="border rounded-md px-3 py-2 text-sm w-72 max-w-full" />
+                    <button className="bg-[#710d18] text-white text-sm px-3 py-2 rounded-md">Save</button>
+                  </form>
+                  <p className="mt-2 text-xs text-slate-400">This is also your name as the owner.</p>
+                </section>
+
+                <section className={`${card} p-6 mb-6`}>
+                  <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-3">Company logo</h3>
+                  <div className="flex items-center gap-4 text-sm">
+                    <label className="cursor-pointer rounded-md bg-[#710d18] px-3 py-2 text-white">
+                      {brand.logo ? 'Change photo' : 'Upload photo'}
+                      <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={uploadLogo} />
+                    </label>
+                    {brand.logo && <button onClick={removeLogo} className="font-semibold text-red-700">Remove photo</button>}
+                  </div>
+                  <p className="mt-2 text-xs text-slate-400">The logo is also your owner photo. PNG, JPG or WEBP, up to 2 MB.</p>
+                </section>
+
+                {passwordSection}
+              </>
+            )}
+
+            {activeTab === 'Appearance' && isOwner && (
+              <section className={`${card} p-6`}>
+                <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-1">Appearance</h3>
+                <p className="mb-4 text-sm text-slate-500">
+                  Changes show right away. Save to apply them to everyone in {company}.
+                </p>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {themeFields.map(([key, label]) => (
+                    <label key={key} className="flex items-center justify-between gap-3 text-sm">
+                      {label}
+                      <input type="color" value={theme[key]} onChange={e => setThemeDraft({ ...theme, [key]: e.target.value })}
+                        className="h-9 w-14 cursor-pointer rounded border" />
+                    </label>
+                  ))}
+                  <label className="flex items-center justify-between gap-3 text-sm">
+                    Font style
+                    <select value={theme.font} onChange={e => setThemeDraft({ ...theme, font: e.target.value })}
+                      className="rounded-md border bg-white px-3 py-2">
+                      {Object.keys(fonts).map(f => <option key={f}>{f}</option>)}
+                    </select>
+                  </label>
+                </div>
+                <div className="mt-6 flex flex-wrap gap-2">
+                  <button onClick={saveAppearance} disabled={!themeDraft}
+                    className="rounded-md bg-[#710d18] px-3 py-2 text-sm text-white disabled:opacity-40">Save</button>
+                  <button onClick={() => setThemeDraft({ ...defaultTheme })} className="rounded-md border px-3 py-2 text-sm">Reset to default</button>
+                  <button onClick={() => setThemeDraft(null)} disabled={!themeDraft} className="rounded-md border px-3 py-2 text-sm disabled:opacity-40">Cancel</button>
+                </div>
+              </section>
+            )}
 
             {deleteStep > 0 && (
               <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">

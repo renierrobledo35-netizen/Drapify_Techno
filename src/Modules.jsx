@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react'
 import { supabase } from './supabase'
 
-const card = 'bg-white rounded-2xl border border-[#eee5d6] shadow-sm'
+const card = 'dr-card bg-white rounded-2xl border border-[#eee5d6] shadow-sm'
 const input = 'border rounded-lg p-3 bg-white w-full'
 
 export const jobCode = job => String(job.no).padStart(4, '0')
